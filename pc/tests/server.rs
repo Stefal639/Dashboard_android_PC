@@ -401,12 +401,21 @@ async fn camera_can_be_blocked_only_while_offered() {
     let capture = Capture { microphone: None, camera: Some(CaptureState { in_use: true, blocked: false }) };
     f.server.desktop.state.send_modify(|s| *s = Arc::new(Snapshot { capture: capture.clone(), ..(**s).clone() }));
     assert_eq!(phone.recv().await, Some(ServerMessage::Capture { capture }));
-    phone.send(ClientMessage::BlockCamera { blocked: true }).await;
+    // Tocchi ravvicinati: l'ultimo deve avere l'ultima parola.
+    let taps = [true, false, true, false];
+    for blocked in taps {
+        phone.send(ClientMessage::BlockCamera { blocked }).await;
+    }
     phone.send(ClientMessage::ShowDesktop).await;
     phone.send(ClientMessage::Lock).await;
     phone.send(ClientMessage::BlockMicrophone { blocked: true }).await;
     assert!(matches!(phone.recv().await, Some(ServerMessage::Error { .. })));
-    assert_eq!(*f.server.desktop.media.lock().unwrap(), [MediaCommand::BlockCamera(true)]);
+    // La videocamera ha una coda sua: la risposta agli altri comandi può arrivare prima.
+    let start = std::time::Instant::now();
+    while f.server.desktop.media.lock().unwrap().len() < taps.len() && start.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(*f.server.desktop.media.lock().unwrap(), taps.map(MediaCommand::BlockCamera));
     assert_eq!(*f.server.desktop.opened.lock().unwrap(), [("desktop".to_owned(), false), ("lock".to_owned(), false)]);
 }
 

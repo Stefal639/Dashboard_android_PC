@@ -214,29 +214,31 @@ impl<D: Desktop> Server<D> {
         }
     }
 
-    /// Dove inviare i comandi e da dove arrivano le risposte. Si eseguono in ordine, ma
-    /// quelli che possono durare secondi non fanno aspettare gli altri.
+    /// Dove inviare i comandi e da dove arrivano le risposte. Videocamera e sblocco possono
+    /// durare secondi: hanno code proprie, così non fanno aspettare gli altri ma due tocchi
+    /// di seguito, come spegni e riaccendi, restano sempre in ordine.
     fn start_commands(self: &Arc<Self>) -> (impl Fn(ClientMessage) + use<D>, UnboundedReceiver<ServerMessage>) {
         let (answers, results) = unbounded_channel();
-        let (queue, queued) = std::sync::mpsc::channel::<ClientMessage>();
-        let (server, sender) = (self.clone(), answers.clone());
-        spawn_blocking(move || {
-            // Finisce quando il telefono si scollega.
-            while let Ok(message) = queued.recv() {
-                if let Some(answer) = server.answer(&message) {
-                    let _ = sender.send(answer);
+        let [camera, unlock, others] = std::array::from_fn(|_| {
+            let (queue, queued) = std::sync::mpsc::channel::<ClientMessage>();
+            let (server, answers) = (self.clone(), answers.clone());
+            spawn_blocking(move || {
+                // Finisce quando il telefono si scollega.
+                while let Ok(message) = queued.recv() {
+                    if let Some(answer) = server.answer(&message) {
+                        let _ = answers.send(answer);
+                    }
                 }
-            }
+            });
+            queue
         });
-        let server = self.clone();
-        let execute = move |message: ClientMessage| match message {
-            ClientMessage::BlockCamera { .. } | ClientMessage::UnlockRequest | ClientMessage::Unlock { .. } => {
-                let (server, answers) = (server.clone(), answers.clone());
-                spawn_blocking(move || server.answer(&message).map(|answer| answers.send(answer)));
-            }
-            other => {
-                let _ = queue.send(other);
-            }
+        let execute = move |message: ClientMessage| {
+            let queue = match message {
+                ClientMessage::BlockCamera { .. } => &camera,
+                ClientMessage::UnlockRequest | ClientMessage::Unlock { .. } => &unlock,
+                _ => &others,
+            };
+            let _ = queue.send(message);
         };
         (execute, results)
     }

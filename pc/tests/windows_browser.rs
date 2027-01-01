@@ -18,9 +18,11 @@ const start = (on, off) => navigator.mediaDevices.getUserMedia({ video: true }).
     document.title = off;
     setTimeout(() => start("VIDEO RIPRESO", "VIDEO FINITO"), 2000);
   };
-}, (e) => {
+}, async (e) => {
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  const cameras = devices.filter((d) => d.kind == "videoinput").length;
   // Come chi preme di nuovo il pulsante della videocamera nella chiamata.
-  attempts.push(Math.round(performance.now() / 1000) + "s " + e.name);
+  attempts.push(Math.round(performance.now() / 1000) + "s " + e.name + " " + cameras);
   document.title = "ERRORE " + attempts.join(",");
   setTimeout(() => start(on, off), 2000);
 });
