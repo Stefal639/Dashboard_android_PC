@@ -181,7 +181,7 @@ try {
   wireless.close();
 
   // Chiudere la finestra non chiude il programma; riavviarlo la riapre.
-  const script = join(import.meta.dirname, "close-windows.ps1");
+  const script = join(import.meta.dirname, "close-settings.ps1");
   execFileSync("powershell", ["-ExecutionPolicy", "Bypass", "-File", script, String(app.pid)], { stdio: "inherit" });
   await until("finestra chiusa", () => page.isClosed());
   await sleep(1000);
