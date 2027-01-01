@@ -1,0 +1,3 @@
+# Un solo file .exe, senza bisogno del runtime Visual C++.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

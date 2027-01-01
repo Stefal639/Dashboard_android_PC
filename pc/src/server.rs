@@ -1,0 +1,253 @@
+//! Server WebSocket a cui si collega il telefono.
+
+use crate::desktop::{Action, Desktop, Snapshot};
+use crate::log;
+use crate::pairing::{Outcome, Pairing};
+use crate::protocol::{ClientMessage, ServerMessage, VERSION};
+use crate::settings::Settings;
+use anyhow::{bail, Result};
+use futures_util::{SinkExt, StreamExt};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio::time::{interval, timeout, Instant};
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http::StatusCode;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::WebSocketStream;
+
+const PING_EVERY: Duration = Duration::from_secs(5);
+const SILENCE_LIMIT: Duration = Duration::from_secs(16);
+const HANDSHAKE_LIMIT: Duration = Duration::from_secs(10);
+const MAX_MESSAGE: usize = 64 * 1024;
+
+pub struct Server<D> {
+    pub desktop: D,
+    pub settings: Settings,
+    pub pairing: Pairing,
+    pub pc_name: String,
+    /// Mostra all'utente del PC il codice di abbinamento.
+    pub show_code: Box<dyn Fn(String) + Send + Sync>,
+    /// Telefoni abbinati attualmente collegati.
+    pub connected: AtomicUsize,
+    /// Cambia quando gli abbinamenti vengono revocati: chiude le connessioni.
+    pub revoked: watch::Sender<()>,
+}
+
+type Socket = WebSocketStream<TcpStream>;
+
+impl<D: Desktop> Server<D> {
+    pub async fn run(self: Arc<Self>, listener: TcpListener) {
+        loop {
+            match listener.accept().await {
+                Ok((stream, _)) => {
+                    let server = self.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = server.serve(stream).await {
+                            log!("connessione chiusa: {e}");
+                        }
+                    });
+                }
+                Err(e) => {
+                    log!("accept: {e}");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
+        }
+    }
+
+    pub fn forget_devices(&self) -> Result<()> {
+        self.settings.forget_devices()?;
+        self.revoked.send_replace(());
+        Ok(())
+    }
+
+    async fn serve(&self, stream: TcpStream) -> Result<()> {
+        stream.set_nodelay(true)?;
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(MAX_MESSAGE))
+            .max_frame_size(Some(MAX_MESSAGE));
+        let accept =
+            tokio_tungstenite::accept_hdr_async_with_config(stream, refuse_browsers, Some(config));
+        let mut ws = timeout(HANDSHAKE_LIMIT, accept).await??;
+
+        let mut revoked = self.revoked.subscribe();
+        let Some(device) = self.authenticate(&mut ws).await? else { return Ok(()) };
+        log!("telefono collegato: {device}");
+        self.connected.fetch_add(1, Ordering::Relaxed);
+        let result = tokio::select! {
+            r = self.session(&mut ws) => r,
+            _ = revoked.changed() => ws.close(None).await.map_err(Into::into),
+        };
+        self.connected.fetch_sub(1, Ordering::Relaxed);
+        log!("telefono scollegato: {device}");
+        result
+    }
+
+    /// Restituisce il nome del telefono, o `None` se si è scollegato prima.
+    async fn authenticate(&self, ws: &mut Socket) -> Result<Option<String>> {
+        let Some(hello) = timeout(HANDSHAKE_LIMIT, receive(ws)).await?? else { return Ok(None) };
+        let ClientMessage::Hello { version, device, token } = hello else {
+            bail!("il primo messaggio non è hello");
+        };
+        if version != VERSION {
+            send(ws, &ServerMessage::Incompatible { version: VERSION }).await?;
+            return Ok(None);
+        }
+        if token.is_some_and(|t| self.settings.is_paired(&t)) {
+            return Ok(Some(device));
+        }
+
+        self.request_code();
+        send(ws, &ServerMessage::PairRequired).await?;
+        loop {
+            let message = tokio::select! {
+                m = receive(ws) => m?,
+                // Mantiene viva la connessione mentre l'utente digita.
+                _ = tokio::time::sleep(PING_EVERY) => {
+                    ws.send(Message::Ping(Default::default())).await?;
+                    continue;
+                }
+            };
+            let Some(message) = message else { return Ok(None) };
+            let ClientMessage::Pair { code } = message else { bail!("telefono non abbinato") };
+            let error = match self.pairing.verify(&code) {
+                Outcome::Accepted => {
+                    let token = self.settings.add_device(&device)?;
+                    send(ws, &ServerMessage::Paired { token }).await?;
+                    return Ok(Some(device));
+                }
+                Outcome::Wrong => "Codice errato, riprova",
+                Outcome::Blocked => "Troppi tentativi: attendi 30 secondi e riprova",
+                Outcome::Expired => {
+                    self.request_code();
+                    "Codice scaduto: inserisci quello nuovo mostrato sul PC"
+                }
+            };
+            send(ws, &ServerMessage::PairFailed { message: error.into() }).await?;
+        }
+    }
+
+    fn request_code(&self) {
+        if let Some(code) = self.pairing.begin() {
+            (self.show_code)(code);
+        }
+    }
+
+    async fn session(&self, ws: &mut Socket) -> Result<()> {
+        send(ws, &ServerMessage::Ready { pc_name: self.pc_name.clone() }).await?;
+        let mut updates = self.desktop.snapshot();
+        updates.mark_changed();
+        let mut last: Option<Arc<Snapshot>> = None;
+        let mut sent_icons = HashSet::new();
+        let mut ping = interval(PING_EVERY);
+        let mut last_heard = Instant::now();
+
+        loop {
+            tokio::select! {
+                changed = updates.changed() => {
+                    changed?;
+                    let new = updates.borrow_and_update().clone();
+                    self.push(ws, last.as_deref(), &new, &mut sent_icons).await?;
+                    last = Some(new);
+                }
+                message = ws.next() => {
+                    let Some(message) = message else { return Ok(()) };
+                    last_heard = Instant::now();
+                    match message? {
+                        Message::Text(text) => self.handle(ws, serde_json::from_str(&text)?).await?,
+                        Message::Close(_) => return Ok(()),
+                        _ => {}
+                    }
+                }
+                _ = ping.tick() => {
+                    if last_heard.elapsed() > SILENCE_LIMIT {
+                        bail!("il telefono non risponde");
+                    }
+                    ws.send(Message::Ping(Default::default())).await?;
+                }
+            }
+        }
+    }
+
+    async fn push(
+        &self,
+        ws: &mut Socket,
+        old: Option<&Snapshot>,
+        new: &Snapshot,
+        sent_icons: &mut HashSet<String>,
+    ) -> Result<()> {
+        if old.is_none_or(|o| (o.locked, o.away) != (new.locked, new.away)) {
+            send(ws, &ServerMessage::Status { locked: new.locked, away: new.away }).await?;
+        }
+        if old.is_some_and(|o| o.windows == new.windows) {
+            return Ok(());
+        }
+        // Le icone precedono l'elenco, così il telefono le ha già pronte.
+        for id in new.windows.iter().filter_map(|w| w.icon.as_ref()) {
+            if !sent_icons.contains(id) {
+                if let Some(png) = self.desktop.icons().get(id) {
+                    send(ws, &ServerMessage::Icon { id: id.clone(), png: png.to_string() }).await?;
+                }
+                sent_icons.insert(id.clone());
+            }
+        }
+        send(ws, &ServerMessage::Windows { items: new.windows.clone() }).await
+    }
+
+    async fn handle(&self, ws: &mut Socket, message: ClientMessage) -> Result<()> {
+        let (action, id) = match message {
+            ClientMessage::Activate { id } => (Action::Activate, id),
+            ClientMessage::Minimize { id } => (Action::Minimize, id),
+            ClientMessage::Close { id } => (Action::Close, id),
+            ClientMessage::Hello { .. } | ClientMessage::Pair { .. } => return Ok(()),
+        };
+        let result = {
+            let snapshot = self.desktop.snapshot().borrow().clone();
+            if snapshot.locked {
+                Err("Il PC è bloccato".to_owned())
+            } else if !snapshot.windows.iter().any(|w| w.id == id) {
+                // Windows riusa gli identificativi: si agisce solo su finestre note.
+                Err("La finestra non esiste più".to_owned())
+            } else {
+                tokio::task::block_in_place(|| self.desktop.perform(action, id))
+            }
+        };
+        if let Err(message) = result {
+            log!("{action:?}: {message}");
+            send(ws, &ServerMessage::Error { message }).await?;
+        }
+        Ok(())
+    }
+}
+
+/// Una pagina web aperta nel browser del PC può collegarsi a 127.0.0.1, ma
+/// invia sempre l'intestazione `Origin`; l'app Android no.
+#[allow(clippy::result_large_err)]
+fn refuse_browsers(request: &Request, response: Response) -> Result<Response, ErrorResponse> {
+    if request.headers().contains_key("origin") {
+        let mut refusal = ErrorResponse::new(None);
+        *refusal.status_mut() = StatusCode::FORBIDDEN;
+        return Err(refusal);
+    }
+    Ok(response)
+}
+
+async fn send(ws: &mut Socket, message: &ServerMessage) -> Result<()> {
+    Ok(ws.send(Message::text(serde_json::to_string(message)?)).await?)
+}
+
+async fn receive(ws: &mut Socket) -> Result<Option<ClientMessage>> {
+    while let Some(message) = ws.next().await {
+        match message? {
+            Message::Text(text) => return Ok(Some(serde_json::from_str(&text)?)),
+            Message::Close(_) => return Ok(None),
+            _ => {}
+        }
+    }
+    Ok(None)
+}

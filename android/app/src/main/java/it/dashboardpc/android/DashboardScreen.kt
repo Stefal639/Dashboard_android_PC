@@ -1,0 +1,357 @@
+package it.dashboardpc.android
+
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+
+private val Background = Color(0xFF0E1116)
+private val Tile = Color(0xFF1B2029)
+private val TileActive = Color(0xFF17365A)
+private val Accent = Color(0xFF4DA3FF)
+private val Danger = Color(0xFFB3403A)
+private val TextPrimary = Color(0xFFF1F4F8)
+private val TextSecondary = Color(0xFF9AA5B4)
+private val TileShape = RoundedCornerShape(16.dp)
+
+private const val DIM_AFTER_DISCONNECT_MS = 60_000L
+private const val AWAKE_AFTER_TOUCH_MS = 30_000L
+private const val NOTICE_MS = 4_000L
+private const val TILE_MENU_MS = 5_000L
+
+@Composable
+fun DashboardApp(
+    state: DashboardState,
+    send: (ClientMessage) -> Unit,
+    clearNotice: (Notice) -> Unit,
+    setDimmed: (Boolean) -> Unit,
+) {
+    MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Background)) {
+        Box(Modifier.fillMaxSize().background(Background)) {
+            Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout).padding(12.dp)) {
+                when (val phase = state.phase) {
+                    Phase.Connecting -> Message(
+                        "In attesa del PC…",
+                        "Collega il cavo USB e avvia DashboardPC su Windows.",
+                    )
+                    Phase.Incompatible -> Message(
+                        "Versioni diverse",
+                        "Aggiorna sia l'app sul telefono sia DashboardPC sul PC.",
+                    )
+                    is Phase.Pairing -> PairingScreen(phase) { send(ClientMessage.Pair(it)) }
+                    Phase.Ready -> ReadyScreen(state, send)
+                }
+                state.notice?.let { notice ->
+                    LaunchedEffect(notice) {
+                        delay(NOTICE_MS)
+                        clearNotice(notice)
+                    }
+                    Text(
+                        notice.text,
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .clip(TileShape)
+                            .background(Danger)
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        color = TextPrimary,
+                        fontSize = 16.sp,
+                    )
+                }
+            }
+            Dimmer(state, setDimmed)
+        }
+    }
+}
+
+/** Oscura lo schermo quando nessuno usa il PC; un tocco lo riaccende per un po'. */
+@Composable
+private fun Dimmer(state: DashboardState, setDimmed: (Boolean) -> Unit) {
+    val delayMs = when {
+        state.phase == Phase.Connecting -> DIM_AFTER_DISCONNECT_MS
+        state.phase == Phase.Ready && state.away -> 0L
+        else -> null
+    }
+    var dimmed by remember { mutableStateOf(false) }
+    var touches by remember { mutableIntStateOf(0) }
+    LaunchedEffect(delayMs) {
+        dimmed = false
+        if (delayMs != null) {
+            delay(delayMs)
+            dimmed = true
+        }
+    }
+    LaunchedEffect(touches) {
+        if (touches > 0) {
+            dimmed = false
+            delay(AWAKE_AFTER_TOUCH_MS)
+            dimmed = delayMs != null
+        }
+    }
+    LaunchedEffect(dimmed) { setDimmed(dimmed) }
+    if (dimmed) {
+        // Il tocco che riaccende non deve premere il pulsante sottostante.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .pointerInput(Unit) { detectTapGestures { touches++ } },
+        )
+    }
+}
+
+@Composable
+private fun Message(title: String, detail: String) {
+    Column(
+        Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(title, color = TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(8.dp))
+        Text(detail, color = TextSecondary, fontSize = 17.sp, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+private fun ReadyScreen(state: DashboardState, send: (ClientMessage) -> Unit) {
+    if (state.locked) {
+        Message("${state.pcName} è bloccato", "Sblocca il PC per usare la dashboard.")
+        return
+    }
+    if (state.windows.isEmpty()) {
+        Message("Nessuna finestra aperta", state.pcName)
+        return
+    }
+    Column(Modifier.fillMaxSize()) {
+        Text(
+            "APERTE",
+            Modifier.padding(start = 4.dp, bottom = 8.dp),
+            color = TextSecondary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 1.5.sp,
+        )
+        var menuFor by remember { mutableStateOf<Long?>(null) }
+        LaunchedEffect(menuFor) {
+            if (menuFor != null) {
+                delay(TILE_MENU_MS)
+                menuFor = null
+            }
+        }
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 148.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(state.windows, key = { it.id }) { window ->
+                if (menuFor == window.id) {
+                    TileMenu(
+                        minimize = { send(ClientMessage.Minimize(window.id)); menuFor = null },
+                        close = { send(ClientMessage.Close(window.id)); menuFor = null },
+                    )
+                } else {
+                    WindowTile(
+                        window = window,
+                        png = window.icon?.let(state.icons::get),
+                        onClick = { menuFor = null; send(ClientMessage.Activate(window.id)) },
+                        onLongClick = { menuFor = window.id },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private val TileHeight = 132.dp
+
+@Composable
+private fun WindowTile(
+    window: WindowInfo,
+    png: ByteArray?,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val haptics = LocalHapticFeedback.current
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .height(TileHeight)
+            .clip(TileShape)
+            .background(if (window.active) TileActive else Tile)
+            .then(if (window.active) Modifier.border(2.dp, Accent, TileShape) else Modifier)
+            .combinedClickable(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+                onLongClick = onLongClick,
+            )
+            .padding(horizontal = 10.dp, vertical = 12.dp)
+            .alpha(if (window.minimized) 0.55f else 1f),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        val image: ImageBitmap? = remember(png) {
+            png?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap()
+        }
+        if (image != null) {
+            Image(image, contentDescription = null, Modifier.size(52.dp))
+        } else {
+            Box(
+                Modifier.size(52.dp).clip(CircleShape).background(Accent.copy(alpha = 0.25f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                val initial = window.app.ifEmpty { window.title }.take(1).uppercase()
+                Text(initial, color = TextPrimary, fontSize = 22.sp)
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                window.title,
+                color = TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                window.app,
+                color = TextSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * Sostituisce il riquadro invece di aprire un popup: un popup sarebbe una
+ * finestra separata e farebbe ricomparire le barre di sistema.
+ */
+@Composable
+private fun TileMenu(minimize: () -> Unit, close: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().height(TileHeight),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ActionButton("Minimizza", Tile, Modifier.weight(1f).fillMaxWidth(), minimize)
+        ActionButton("Chiudi", Danger, Modifier.weight(1f).fillMaxWidth(), close)
+    }
+}
+
+@Composable
+private fun ActionButton(
+    label: String,
+    color: Color,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier.clip(TileShape).background(color).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+private const val CODE_LENGTH = 6
+
+@Composable
+private fun PairingScreen(phase: Phase.Pairing, submit: (String) -> Unit) {
+    var code by remember { mutableStateOf("") }
+    Row(
+        Modifier.fillMaxSize(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.widthIn(max = 320.dp)) {
+            Text("Abbina il PC", color = TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Text("Digita il codice mostrato sullo schermo del PC.", color = TextSecondary, fontSize = 17.sp)
+            Spacer(Modifier.height(20.dp))
+            Text(
+                code.padEnd(CODE_LENGTH, '–').chunked(3).joinToString("  "),
+                color = Accent,
+                fontSize = 36.sp,
+                letterSpacing = 4.sp,
+            )
+            Spacer(Modifier.height(12.dp))
+            // Lo spazio resta occupato anche senza errore, per non spostare il resto.
+            Text(phase.error.orEmpty(), color = Color(0xFFFF8A80), fontSize = 15.sp, minLines = 2)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("123", "456", "789", " 0⌫").forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { key ->
+                        val size = Modifier.width(84.dp).height(64.dp)
+                        if (key == ' ') {
+                            Spacer(size)
+                        } else {
+                            ActionButton(key.toString(), Tile, size) {
+                                if (key == '⌫') {
+                                    code = code.dropLast(1)
+                                } else {
+                                    code += key
+                                    if (code.length == CODE_LENGTH) {
+                                        submit(code)
+                                        code = ""
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

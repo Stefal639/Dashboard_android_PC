@@ -1,0 +1,92 @@
+package it.dashboardpc.android
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
+class DashboardClientTest {
+    private class Tokens(override var token: String? = null) : TokenStore
+
+    /** Finto PC: risponde ai messaggi e registra quelli ricevuti. */
+    private class FakePc(private val reply: WebSocket.(String) -> Unit) : WebSocketListener() {
+        val received = LinkedBlockingQueue<String>()
+        val sockets = LinkedBlockingQueue<WebSocket>()
+        override fun onOpen(webSocket: WebSocket, response: Response) { sockets.put(webSocket) }
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            received.put(text)
+            webSocket.reply(text)
+        }
+    }
+
+    private fun MockWebServer.wsUrl() = url("/").toString().replace("http", "ws")
+
+    private suspend fun DashboardClient.await(check: (DashboardState) -> Boolean) =
+        withTimeout(5000) { state.first(check) }
+
+    @Test
+    fun pairsSavesTokenAndReconnects() = runBlocking {
+        val pc = FakePc { text ->
+            when {
+                "\"pair\"" in text && "123456" in text -> {
+                    send("""{"type":"paired","token":"abc"}""")
+                    send("""{"type":"ready","pc_name":"UFFICIO"}""")
+                }
+                "\"pair\"" in text -> send("""{"type":"pair_failed","message":"Codice errato"}""")
+                "\"abc\"" in text -> send("""{"type":"ready","pc_name":"UFFICIO"}""")
+                else -> send("""{"type":"pair_required"}""")
+            }
+        }
+        val server = MockWebServer()
+        repeat(2) { server.enqueue(MockResponse().withWebSocketUpgrade(pc)) }
+        val tokens = Tokens()
+        val client = DashboardClient(server.wsUrl(), "Tel", tokens, retryDelayMs = 50)
+        val job = launch(Dispatchers.Default) { client.run() }
+
+        client.await { it.phase == Phase.Pairing() }
+        client.send(ClientMessage.Pair("000000"))
+        client.await { it.phase == Phase.Pairing("Codice errato") }
+        client.send(ClientMessage.Pair("123456"))
+        client.await { it.phase == Phase.Ready }
+        assertEquals("abc", tokens.token)
+
+        pc.sockets.take().close(1000, null)
+        client.await { it.phase == Phase.Connecting }
+        client.await { it.phase == Phase.Ready && it.pcName == "UFFICIO" }
+        job.cancel()
+    }
+
+    @Test
+    fun receivesWindowsAndSendsCommands() = runBlocking {
+        val pc = FakePc { text ->
+            if ("hello" in text) {
+                send("""{"type":"ready","pc_name":"PC"}""")
+                send("""{"type":"icon","id":"i","png":"AQI="}""")
+                send("""{"type":"windows","items":[{"id":5,"title":"T","app":"A","icon":"i","active":true,"minimized":false,"futuro":1}]}""")
+            }
+        }
+        val server = MockWebServer()
+        server.enqueue(MockResponse().withWebSocketUpgrade(pc))
+        val client = DashboardClient(server.wsUrl(), "Tel", Tokens("t"))
+        val job = launch(Dispatchers.Default) { client.run() }
+
+        val state = client.await { it.windows.isNotEmpty() }
+        assertEquals(WindowInfo(5, "T", "A", "i", active = true, minimized = false), state.windows.single())
+        assertEquals(listOf<Byte>(1, 2), state.icons.getValue("i").toList())
+
+        assertEquals("""{"type":"hello","version":1,"device":"Tel","token":"t"}""", pc.received.poll(5, TimeUnit.SECONDS))
+        client.send(ClientMessage.Activate(5))
+        assertEquals("""{"type":"activate","id":5}""", pc.received.poll(5, TimeUnit.SECONDS))
+        job.cancel()
+    }
+}

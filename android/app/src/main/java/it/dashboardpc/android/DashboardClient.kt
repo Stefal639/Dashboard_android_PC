@@ -1,0 +1,132 @@
+package it.dashboardpc.android
+
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.util.Base64
+import java.util.concurrent.TimeUnit
+
+sealed interface Phase {
+    data object Connecting : Phase
+    data class Pairing(val error: String? = null) : Phase
+    data object Ready : Phase
+    data object Incompatible : Phase
+}
+
+data class DashboardState(
+    val phase: Phase = Phase.Connecting,
+    val pcName: String = "",
+    val windows: List<WindowInfo> = emptyList(),
+    /** PNG ricevuti, per identificativo. */
+    val icons: Map<String, ByteArray> = emptyMap(),
+    val locked: Boolean = false,
+    val away: Boolean = false,
+    val notice: Notice? = null,
+)
+
+/** Ogni avviso è un oggetto distinto, così lo stesso testo può ricomparire. */
+class Notice(val text: String)
+
+interface TokenStore {
+    var token: String?
+}
+
+/** Mantiene il collegamento con il PC e ne espone lo stato. */
+class DashboardClient(
+    private val url: String,
+    private val deviceName: String,
+    private val tokens: TokenStore,
+    private val retryDelayMs: Long = 1000,
+) {
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.SECONDS)
+        .pingInterval(5, TimeUnit.SECONDS)
+        .build()
+
+    private val _state = MutableStateFlow(DashboardState())
+    val state: StateFlow<DashboardState> = _state.asStateFlow()
+
+    @Volatile
+    private var socket: WebSocket? = null
+
+    /** Resta collegato finché la coroutine non viene annullata. */
+    suspend fun run() {
+        while (true) {
+            session()
+            delay(retryDelayMs)
+        }
+    }
+
+    fun send(message: ClientMessage) {
+        socket?.send(protocolJson.encodeToString(ClientMessage.serializer(), message))
+    }
+
+    fun clearNotice(notice: Notice) =
+        _state.update { if (it.notice === notice) it.copy(notice = null) else it }
+
+    private suspend fun session() {
+        val incoming = Channel<ServerMessage>(Channel.UNLIMITED)
+        val listener = object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                val hello = ClientMessage.Hello(PROTOCOL_VERSION, deviceName, tokens.token)
+                webSocket.send(protocolJson.encodeToString(ClientMessage.serializer(), hello))
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                // Un messaggio illeggibile fa chiudere la connessione (onFailure).
+                incoming.trySend(protocolJson.decodeFromString(ServerMessage.serializer(), text))
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+                incoming.close()
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                incoming.close()
+            }
+        }
+        val current = http.newWebSocket(Request.Builder().url(url).build(), listener)
+        socket = current
+        try {
+            for (message in incoming) handle(message)
+        } finally {
+            socket = null
+            current.cancel()
+            _state.update {
+                // "Incompatibile" resta visibile: il PC chiude subito dopo averlo detto.
+                // Durante l'abbinamento si evita di far sparire il tastierino.
+                val phase = if (it.phase == Phase.Ready) Phase.Connecting else it.phase
+                DashboardState(phase = phase)
+            }
+        }
+    }
+
+    private fun handle(message: ServerMessage) {
+        if (message is ServerMessage.Paired) tokens.token = message.token
+        _state.update {
+            when (message) {
+                is ServerMessage.Incompatible -> it.copy(phase = Phase.Incompatible)
+                ServerMessage.PairRequired ->
+                    if (it.phase is Phase.Pairing) it else it.copy(phase = Phase.Pairing())
+                is ServerMessage.PairFailed -> it.copy(phase = Phase.Pairing(message.message))
+                is ServerMessage.Paired -> it
+                is ServerMessage.Ready -> it.copy(phase = Phase.Ready, pcName = message.pcName)
+                is ServerMessage.Icon ->
+                    it.copy(icons = it.icons + (message.id to Base64.getDecoder().decode(message.png)))
+                is ServerMessage.Windows -> it.copy(windows = message.items)
+                is ServerMessage.Status -> it.copy(locked = message.locked, away = message.away)
+                is ServerMessage.Error -> it.copy(notice = Notice(message.message))
+            }
+        }
+    }
+}
