@@ -9,15 +9,21 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const PAGE: &str = r#"<meta charset=utf-8><title>attesa</title><video autoplay></video><script>
+const attempts = [];
 const start = (on, off) => navigator.mediaDevices.getUserMedia({ video: true }).then((stream) => {
   const video = document.querySelector("video");
   video.srcObject = stream;
-  video.onplaying = () => (document.title = on);
+  video.onplaying = () => (document.title = on + " " + attempts.join(","));
   stream.getTracks()[0].onended = () => {
     document.title = off;
     setTimeout(() => start("VIDEO RIPRESO", "VIDEO FINITO"), 2000);
   };
-}, (e) => (document.title = "ERRORE " + e));
+}, (e) => {
+  // Come chi preme di nuovo il pulsante della videocamera nella chiamata.
+  attempts.push(Math.round(performance.now() / 1000) + "s " + e.name);
+  document.title = "ERRORE " + attempts.join(",");
+  setTimeout(() => start(on, off), 2000);
+});
 start("VIDEO ACCESO", "VIDEO FINITO");
 </script>"#;
 
@@ -40,6 +46,7 @@ fn takes_the_camera_from_chrome() {
         loop {
             let titles: Vec<String> = state.borrow().windows.iter().map(|w| w.title.clone()).collect();
             if titles.iter().any(|t| t.contains(title)) {
+                println!("{titles:?}");
                 return Ok(());
             }
             if start.elapsed() > Duration::from_secs(30) {
