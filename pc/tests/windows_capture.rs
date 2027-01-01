@@ -69,5 +69,12 @@ fn detects_and_blocks_the_camera() {
     desktop.media(MediaCommand::BlockCamera(false)).unwrap();
     assert!(!denied());
     wait(&desktop, "fine", |s| s.capture.camera.is_none());
+
+    // Bloccata due volte di fila: un solo sblocco deve ridare il permesso.
+    let _ = desktop.media(MediaCommand::BlockCamera(true));
+    let _ = desktop.media(MediaCommand::BlockCamera(true));
+    assert!(denied());
+    desktop.media(MediaCommand::BlockCamera(false)).unwrap();
+    assert!(!denied());
     let _ = std::fs::remove_file(config);
 }

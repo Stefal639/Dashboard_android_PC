@@ -9,12 +9,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const PAGE: &str = r#"<meta charset=utf-8><title>attesa</title><video autoplay></video><script>
-navigator.mediaDevices.getUserMedia({ video: true }).then((stream) => {
+const start = (on, off) => navigator.mediaDevices.getUserMedia({ video: true }).then((stream) => {
   const video = document.querySelector("video");
   video.srcObject = stream;
-  video.onplaying = () => (document.title = "VIDEO ACCESO");
-  stream.getTracks()[0].onended = () => (document.title = "VIDEO FINITO");
+  video.onplaying = () => (document.title = on);
+  stream.getTracks()[0].onended = () => {
+    document.title = off;
+    setTimeout(() => start("VIDEO RIPRESO", "VIDEO FINITO"), 2000);
+  };
 }, (e) => (document.title = "ERRORE " + e));
+start("VIDEO ACCESO", "VIDEO FINITO");
 </script>"#;
 
 #[test]
@@ -47,7 +51,9 @@ fn takes_the_camera_from_chrome() {
     let result = wait("VIDEO ACCESO").and_then(|()| {
         let released = browser::release_camera();
         println!("processi terminati: {released}");
-        wait("VIDEO FINITO").map(|()| released)
+        wait("VIDEO FINITO")?;
+        // Riaccesa la videocamera, la stessa pagina deve poterla usare di nuovo.
+        wait("VIDEO RIPRESO").map(|()| released)
     });
     let _ = process.kill();
     assert_eq!(result, Ok(1));

@@ -3,8 +3,9 @@
 //! Il microfono è in uso se un programma ha una registrazione attiva; per la
 //! videocamera lo dice il sistema multimediale di Windows. Le versioni meno recenti
 //! lo annotano anche nel registro, che si controlla in più. Il microfono si blocca silenziando i dispositivi;
-//! la videocamera spegnendola del tutto se l'utente lo ha autorizzato (`camera_switch`),
-//! altrimenti togliendo alle app il permesso, come in Impostazioni → Privacy.
+//! la videocamera togliendo alle app il permesso, come in Impostazioni → Privacy, e
+//! chiudendo il processo con cui i browser la usano. Se un programma la tiene accesa lo
+//! stesso, la si disattiva del tutto con l'autorizzazione dell'utente (`camera_switch`).
 
 use super::identity::process_name;
 use super::{browser, camera_switch, registry};
@@ -32,6 +33,9 @@ use windows::core::{Error, HRESULT, Interface, PCSTR, PCWSTR, Ref, Result, imple
 const STORE: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
 const SWITCHABLE_CHECK: Duration = Duration::from_secs(5);
 const CAMERA_STOPS_WITHIN: Duration = Duration::from_millis(2500);
+/// Un browser potrebbe riprenderla subito: conta solo se resta libera per un po'.
+const CAMERA_STAYS_FREE: Duration = Duration::from_millis(600);
+const RELEASE_EVERY: Duration = Duration::from_secs(1);
 
 pub struct Blocker {
     settings: Arc<Settings>,
@@ -42,6 +46,8 @@ pub struct Blocker {
     started: Instant,
     /// Il blocco c'è, ma Windows non ha confermato che la videocamera sia spenta.
     uncertain: bool,
+    /// Ultima volta che la si è tolta a un browser.
+    released: Instant,
     /// Videocamere che si possono spegnere, e quando lo si è controllato.
     switchable: (Vec<String>, Instant),
     /// Se l'autorizzazione a spegnerle è già stata chiesta da quando il programma è aperto.
@@ -55,7 +61,7 @@ impl Blocker {
         let cameras = CameraMonitor::start()
             .inspect_err(|e| log!("controllo della videocamera non disponibile: {e}"))
             .ok();
-        Self { settings, blocked_microphones: BTreeMap::new(), cameras, started: Instant::now(), uncertain: false, switchable: (camera_switch::covered(), Instant::now()), asked: false, reported: Default::default() }
+        Self { settings, blocked_microphones: BTreeMap::new(), cameras, started: Instant::now(), uncertain: false, released: Instant::now(), switchable: (camera_switch::covered(), Instant::now()), asked: false, reported: Default::default() }
     }
 
     /// Un dispositivo compare se un'app lo usa. Resta finché è bloccato: molte
@@ -80,7 +86,11 @@ impl Blocker {
         let users = if switched_off && camera_switch::cameras().is_empty() { BTreeSet::new() } else { self.camera_users() };
         let in_use = !users.is_empty() || self.uncertain;
         self.report(1, "videocamera", users);
-        let blocked = switched_off || self.camera_blocked();
+        let blocked = self.camera_blocked() || self.held_off();
+        if blocked && self.released.elapsed() > RELEASE_EVERY && self.cameras.iter().any(|c| !c.users().is_empty()) {
+            self.released = Instant::now();
+            browser::release_camera();
+        }
         let camera = (in_use || blocked).then_some(CaptureState { in_use, blocked });
         Capture { microphone, camera }
     }
@@ -150,6 +160,12 @@ impl Blocker {
         self.switchable.0.iter().any(|d| camera_switch::is_disabled(d) == Some(true))
     }
 
+    /// Spenta da DashboardPC, anche se il programma è stato chiuso o aggiornato nel frattempo.
+    fn held_off(&self) -> bool {
+        let denied = || camera_keys().iter().all(|k| registry::string(k, "Value").as_deref() == Some("Deny"));
+        !self.switchable.0.is_empty() && (self.switched_off() || camera_switch::service_disabled() || denied())
+    }
+
     fn camera_blocked(&self) -> bool {
         let keys = self.settings.blocked_camera_keys();
         if keys.is_empty() {
@@ -169,32 +185,48 @@ impl Blocker {
         if !blocked {
             log!("videocamera da riaccendere");
             self.uncertain = false;
+            // Prima i permessi: vanno ridati anche se il resto non riesce.
+            for key in camera_keys() {
+                registry::set_string(&key, "Value", "Allow").map_err(error)?;
+            }
+            self.remember_camera_keys(Vec::new());
             if self.switched_off() || !self.switchable.0.is_empty() && camera_switch::service_disabled() {
                 self.cameras = None; // Il servizio a cui era collegato non c'è più.
                 camera_switch::switch(false)?;
             }
-            for key in self.settings.blocked_camera_keys() {
-                registry::set_string(&key, "Value", "Allow").map_err(error)?;
-            }
-            self.remember_camera_keys(Vec::new());
+            log!("videocamera riaccesa: {}", camera_switch::describe(&self.switchable.0));
             return Ok(());
         }
         log!("videocamera da spegnere: collegate {:?}, autorizzate {:?}", camera_switch::cameras(), self.switchable.0);
-        let connected = self.switchable.0.iter().any(|d| camera_switch::is_disabled(d).is_some());
-        if connected {
+        if self.cameras.is_none() {
+            self.cameras = CameraMonitor::start().ok();
+            // Appena avviato non sa ancora chi la sta usando.
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+        self.deny_camera()?;
+        if self.camera_stops() {
+            if self.cameras.is_some() {
+                log!("videocamera spenta");
+                return Ok(());
+            }
+            self.uncertain = true;
+            return Err("Videocamera bloccata, ma Windows non dice se è ancora accesa: controlla la spia".into());
+        }
+        // Resta il modo più drastico, che per alcune videocamere richiede poi un riavvio.
+        let (monitor, registry) = (self.cameras.iter().flat_map(CameraMonitor::users).collect::<Vec<_>>(), registry_users("webcam"));
+        log!("videocamera ancora in uso: secondo Windows {monitor:?}, secondo il registro {registry:?}");
+        if self.switchable.0.iter().any(|d| camera_switch::is_disabled(d).is_some()) {
             // Dipende dal servizio che sta per fermarsi: riparte da solo alla riaccensione.
             self.cameras = None;
-            // Il permesso tolto impedisce alle app di riprenderla mentre la si spegne.
-            self.deny_camera()?;
             if let Err(message) = camera_switch::switch(true) {
                 self.uncertain = true;
                 return Err(message);
             }
-            log!("videocamera spenta");
+            log!("videocamera spenta del tutto");
             if camera_switch::cameras().is_empty() {
                 return Ok(());
             }
-            return self.camera_stops("Un'altra videocamera è ancora accesa: nelle opzioni di DashboardPC togli e rimetti «Spegni del tutto la videocamera»");
+            return Err("Un'altra videocamera è ancora accesa: nelle opzioni di DashboardPC togli e rimetti «Spegni del tutto la videocamera»".into());
         }
         if !self.asked && !camera_switch::cameras().is_empty() {
             self.asked = true;
@@ -205,37 +237,43 @@ impl Blocker {
             });
             return Err("Conferma sul PC la richiesta di Windows: la videocamera si spegnerà subito dopo".into());
         }
-        self.deny_camera()?;
-        browser::release_camera();
         // Le app classiche non perdono una videocamera già accesa: meglio dirlo.
-        self.camera_stops("L'app sta ancora usando la videocamera. Attiva «Spegni del tutto la videocamera» nelle opzioni di DashboardPC")
+        Err("L'app sta ancora usando la videocamera. Attiva «Spegni del tutto la videocamera» nelle opzioni di DashboardPC".into())
     }
 
     /// Toglie alle app il permesso di usare le videocamere, come nelle impostazioni di Windows.
     fn deny_camera(&self) -> std::result::Result<(), String> {
         let error = |e: windows::core::Error| format!("Videocamera: {}", e.message());
-        // La prima riguarda tutte le app, la seconda quelle classiche.
-        let keys: Vec<String> = [format!(r"{STORE}\webcam"), format!(r"{STORE}\webcam\NonPackaged")]
-            .into_iter()
-            .filter(|k| registry::string(k, "Value").as_deref() != Some("Deny"))
-            .collect();
+        let keys = camera_keys();
         // Si annotano prima di cambiarle: dopo un'interruzione si può sempre sbloccare.
-        self.settings.set_blocked_camera_keys(keys.clone()).map_err(|e| format!("{e:#}"))?;
+        self.settings.set_blocked_camera_keys(keys.to_vec()).map_err(|e| format!("{e:#}"))?;
         for key in &keys {
             registry::set_string(key, "Value", "Deny").map_err(error)?;
         }
         Ok(())
     }
 
-    fn camera_stops(&self, otherwise: &str) -> std::result::Result<(), String> {
+    /// La toglie ai browser e attende che nessuno la usi più.
+    fn camera_stops(&mut self) -> bool {
         let start = Instant::now();
-        while !self.camera_users().is_empty() {
-            if start.elapsed() > CAMERA_STOPS_WITHIN {
-                return Err(otherwise.into());
+        let mut free_since = None;
+        browser::release_camera();
+        self.released = start;
+        while start.elapsed() < CAMERA_STOPS_WITHIN {
+            if self.camera_users().is_empty() {
+                if free_since.get_or_insert_with(Instant::now).elapsed() > CAMERA_STAYS_FREE {
+                    return true;
+                }
+            } else {
+                free_since = None;
+                if self.released.elapsed() > RELEASE_EVERY {
+                    self.released = Instant::now();
+                    browser::release_camera();
+                }
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        Ok(())
+        false
     }
 
     fn remember_camera_keys(&self, keys: Vec<String>) {
@@ -243,6 +281,11 @@ impl Blocker {
             log!("blocco della videocamera: {e:#}");
         }
     }
+}
+
+/// I permessi di usare le videocamere: di tutte le app, e di quelle classiche.
+fn camera_keys() -> [String; 2] {
+    [format!(r"{STORE}\webcam"), format!(r"{STORE}\webcam\NonPackaged")]
 }
 
 /// Chi risulta usare il dispositivo secondo il registro. Le versioni recenti di

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_DEVNODE_STATUS_FLAGS, CM_Enable_DevNode, CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_DevNode_Status,
     CM_Get_Device_Interface_List_SizeW, CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_PropertyW,
-    CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_PROB, CM_PROB_DISABLED, CR_SUCCESS,
+    CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_PROB, CM_PROB_DISABLED, CR_SUCCESS, DN_NEED_RESTART,
 };
 use windows::Win32::Devices::Properties::{DEVPKEY_Device_InstanceId, DEVPROPTYPE};
 use windows::Win32::Media::KernelStreaming::KSCATEGORY_VIDEO_CAMERA;
@@ -21,7 +21,7 @@ use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::System::Services::{
     OpenSCManagerW, OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfigW, QueryServiceStatus, SC_MANAGER_CONNECT,
     SERVICE_DISABLED, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_START_TYPE, SERVICE_STATUS,
-    SERVICE_STATUS_CURRENT_STATE, SERVICE_STOPPED,
+    SERVICE_STATUS_CURRENT_STATE,
 };
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::TaskScheduler::{
@@ -252,6 +252,12 @@ pub fn describe(devices: &[String]) -> String {
 pub fn switch(off: bool) -> std::result::Result<(), String> {
     let error = |e: windows::core::Error| format!("Videocamera: {}", e.message());
     let devices = covered();
+    let waits_restart = |d: &String| status(d).is_some_and(|(s, p)| s & DN_NEED_RESTART.0 != 0 && p != CM_PROB_DISABLED.0);
+    if off && devices.iter().any(waits_restart) {
+        log!("videocamera in attesa di un riavvio: {}", describe(&devices));
+        return Err("La videocamera potrebbe essere ancora accesa: controlla la spia. Per poterla spegnere del tutto, riavvia il PC".into());
+    }
+    let mut released = Instant::now();
     if off {
         browser::release_camera();
     }
@@ -269,7 +275,8 @@ pub fn switch(off: bool) -> std::result::Result<(), String> {
             let _ = run(if off { OFF } else { ON });
         }
         // Una pagina può riprenderla subito: finché Windows non l'ha spenta si insiste.
-        if off {
+        if off && released.elapsed() > Duration::from_secs(1) {
+            released = Instant::now();
             browser::release_camera();
         }
         if start.elapsed() > SWITCH_LIMIT {
@@ -284,9 +291,9 @@ pub fn switch(off: bool) -> std::result::Result<(), String> {
     }
 }
 
-/// Se il servizio delle videocamere è fermo e non può ripartire.
+/// Se al servizio delle videocamere è vietato partire.
 pub fn service_disabled() -> bool {
-    service_state().is_ok_and(|(start, state)| start == SERVICE_DISABLED && state == SERVICE_STOPPED)
+    service_state().is_ok_and(|(start, _)| start == SERVICE_DISABLED)
 }
 
 fn service_state() -> Result<(SERVICE_START_TYPE, SERVICE_STATUS_CURRENT_STATE)> {
