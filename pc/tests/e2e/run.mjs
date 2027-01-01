@@ -231,7 +231,10 @@ try {
 
   // --- Blocco, e sblocco vero con la password cifrata come fa il telefono ---
   const password = `Prova-${Date.now()}-è€`;
-  const powershell = (script) => execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8" }).trim();
+  // I moduli di PowerShell 7, che avvia la prova, non sono adatti a questa versione.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== "psmodulepath"));
+  const powershell = (script) =>
+    execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8", env }).trim();
   powershell(`Set-LocalUser -Name $env:USERNAME -Password (ConvertTo-SecureString '${password}' -AsPlainText -Force)`);
   // Solo i server chiedono Ctrl+Alt+Canc prima dell'accesso.
   const policies = "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System";
