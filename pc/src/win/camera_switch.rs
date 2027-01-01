@@ -4,9 +4,11 @@
 //! Serve l'amministratore. Per non chiederlo a ogni tocco, l'utente autorizza una
 //! volta sola la creazione di due attività pianificate che eseguono `pnputil` di
 //! Windows con argomenti fissi: chi le avvia può solo spegnere e riaccendere le
-//! videocamere, non eseguire altro.
+//! videocamere, non eseguire altro. Prima di spegnerle si ferma il servizio con cui
+//! Windows le distribuisce alle app: finché le tiene aperte può rifiutare.
 
 use super::{com_thread, elevation};
+use crate::log;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
@@ -32,13 +34,16 @@ const OFF: &str = "Spegni videocamera";
 const ON: &str = "Accendi videocamera";
 /// Pieno controllo a Windows e amministratori; chi usa il PC può solo leggerle e avviarle.
 const ACCESS: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;IU)";
-const SWITCH_LIMIT: Duration = Duration::from_secs(8);
+/// Distribuisce alle app le immagini delle videocamere; riparte da solo quando serve.
+const SERVICE: &str = "FrameServer";
+const SWITCH_LIMIT: Duration = Duration::from_secs(10);
+const RETRY_AFTER: Duration = Duration::from_secs(5);
 
 /// Da chiamare all'avvio: `Some` se il programma è stato aperto solo per questo.
 pub fn run_as_admin(arguments: &[String]) -> Option<i32> {
     let result = if arguments.iter().any(|a| a == INSTALL) {
         // Una videocamera spenta adesso non compare tra quelle collegate.
-        let devices: BTreeSet<String> = covered().into_iter().chain(cameras()).collect();
+        let devices: BTreeSet<String> = authorized().into_iter().chain(cameras()).collect();
         if devices.is_empty() {
             return Some(2);
         }
@@ -115,11 +120,19 @@ fn folder() -> Result<ITaskFolder> {
     unsafe { service()?.GetFolder(&BSTR::from(format!(r"\{FOLDER}"))) }
 }
 
-/// I dispositivi che l'utente ha autorizzato a spegnere.
-pub fn covered() -> Vec<String> {
+fn task() -> Result<String> {
     com_thread(|| unsafe { folder()?.GetTask(&BSTR::from(OFF))?.Xml().map(|x| x.to_string()) })
-        .map(|xml| devices_in(&xml))
-        .unwrap_or_default()
+}
+
+/// I dispositivi che si possono spegnere. Nessuno se l'autorizzazione è di una
+/// versione precedente, che non fermava il servizio: va chiesta di nuovo.
+pub fn covered() -> Vec<String> {
+    task().ok().filter(|xml| xml.contains(SERVICE)).map(|xml| devices_in(&xml)).unwrap_or_default()
+}
+
+/// Anche quelli autorizzati con una versione precedente.
+fn authorized() -> Vec<String> {
+    task().map(|xml| devices_in(&xml)).unwrap_or_default()
 }
 
 fn devices_in(xml: &str) -> Vec<String> {
@@ -130,16 +143,18 @@ fn devices_in(xml: &str) -> Vec<String> {
         .collect()
 }
 
-fn task_xml(option: &str, devices: &[String]) -> String {
+fn task_xml(option: &str, stop_service: bool, devices: &[String]) -> String {
     let mut buffer = [0u16; 260];
     let length = unsafe { GetSystemDirectoryW(Some(&mut buffer)) } as usize;
     let system = String::from_utf16_lossy(&buffer[..length]);
-    let actions: String = devices
-        .iter()
-        .map(|id| {
+    let stop = format!("<Exec><Command>{system}\\net.exe</Command><Arguments>stop {SERVICE} /y</Arguments></Exec>");
+    let actions: String = stop_service
+        .then_some(stop)
+        .into_iter()
+        .chain(devices.iter().map(|id| {
             let id = id.replace('&', "&amp;");
             format!(r#"<Exec><Command>{system}\pnputil.exe</Command><Arguments>{option} "{id}"</Arguments></Exec>"#)
-        })
+        }))
         .collect();
     format!(
         r#"<?xml version="1.0"?>
@@ -165,7 +180,7 @@ pub fn install(devices: &[String]) -> Result<()> {
         for (name, option) in [(ON, "/enable-device"), (OFF, "/disable-device")] {
             folder.RegisterTask(
                 &BSTR::from(name),
-                &BSTR::from(task_xml(option, &devices)),
+                &BSTR::from(task_xml(option, name == OFF, &devices)),
                 TASK_CREATE_OR_UPDATE.0,
                 &VARIANT::default(),
                 &VARIANT::default(),
@@ -179,7 +194,7 @@ pub fn install(devices: &[String]) -> Result<()> {
 
 /// Riaccende le videocamere e cancella le attività. Richiede l'amministratore.
 pub fn remove() -> Result<()> {
-    for device in covered() {
+    for device in authorized() {
         if let Some(node) = node(&device) {
             unsafe { CM_Enable_DevNode(node, 0) };
         }
@@ -197,14 +212,28 @@ fn run(name: &'static str) -> Result<()> {
     com_thread(move || unsafe { folder()?.GetTask(&BSTR::from(name))?.Run(&VARIANT::default()).map(drop) })
 }
 
+/// Per il registro: stato dei dispositivi ed esito dell'ultimo comando di Windows.
+pub fn describe(devices: &[String]) -> String {
+    let result = com_thread(|| unsafe { folder()?.GetTask(&BSTR::from(OFF))?.LastTaskResult() });
+    let result = result.map_or_else(|e| e.message(), |code| format!("{code:#x}"));
+    let devices: Vec<String> = devices.iter().map(|d| format!("{d} spenta={:?}", is_disabled(d))).collect();
+    format!("[{}] esito dell'attività {result}", devices.join(", "))
+}
+
 /// Spegne o riaccende i dispositivi autorizzati.
 pub fn switch(off: bool) -> std::result::Result<(), String> {
     let error = |e: windows::core::Error| format!("Videocamera: {}", e.message());
     let devices = covered();
     run(if off { OFF } else { ON }).map_err(error)?;
     let start = Instant::now();
+    let mut retried = false;
     while devices.iter().filter_map(|d| is_disabled(d)).any(|disabled| disabled != off) {
+        if !retried && start.elapsed() > RETRY_AFTER {
+            retried = true;
+            let _ = run(if off { OFF } else { ON });
+        }
         if start.elapsed() > SWITCH_LIMIT {
+            log!("videocamera non {}: {}", if off { "spenta" } else { "riaccesa" }, describe(&devices));
             if !off {
                 return Err("Windows non riesce a riaccendere la videocamera: scollegala e ricollegala, o riavvia il PC".into());
             }

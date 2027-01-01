@@ -4,7 +4,7 @@ pub mod autostart;
 pub mod camera_switch;
 mod capture;
 mod dispatch;
-mod elevation;
+pub mod elevation;
 pub mod http;
 mod icon;
 mod identity;

@@ -40,6 +40,8 @@ pub struct Blocker {
     cameras: Option<CameraMonitor>,
     /// Videocamere che si possono spegnere, e quando lo si è controllato.
     switchable: (Vec<String>, Instant),
+    /// Se l'autorizzazione a spegnerle è già stata chiesta da quando il programma è aperto.
+    asked: bool,
     /// Ultimi utilizzatori annotati nel log, di microfono e videocamera.
     reported: [BTreeSet<String>; 2],
 }
@@ -49,7 +51,7 @@ impl Blocker {
         let cameras = CameraMonitor::start()
             .inspect_err(|e| log!("controllo della videocamera non disponibile: {e}"))
             .ok();
-        Self { settings, blocked_microphones: BTreeMap::new(), cameras, switchable: (camera_switch::covered(), Instant::now()), reported: Default::default() }
+        Self { settings, blocked_microphones: BTreeMap::new(), cameras, switchable: (camera_switch::covered(), Instant::now()), asked: false, reported: Default::default() }
     }
 
     /// Un dispositivo compare se un'app lo usa. Resta finché è bloccato: molte
@@ -164,10 +166,20 @@ impl Blocker {
             self.remember_camera_keys(Vec::new());
             return Ok(());
         }
+        log!("videocamera da spegnere: collegate {:?}, autorizzate {:?}", camera_switch::cameras(), self.switchable.0);
         let connected = self.switchable.0.iter().any(|d| camera_switch::is_disabled(d).is_some());
         if connected {
             camera_switch::switch(true)?;
             return self.camera_stops("Un'altra videocamera è ancora accesa: nelle opzioni di DashboardPC togli e rimetti «Spegni del tutto la videocamera»");
+        }
+        if !self.asked && !camera_switch::cameras().is_empty() {
+            self.asked = true;
+            // La richiesta di Windows attende l'utente: nel frattempo il resto deve funzionare.
+            std::thread::spawn(|| {
+                let result = camera_switch::request(true).and_then(|()| camera_switch::switch(true));
+                log!("videocamera, prima autorizzazione: {result:?}");
+            });
+            return Err("Conferma sul PC la richiesta di Windows: la videocamera si spegnerà subito dopo".into());
         }
         // La prima riguarda tutte le app, la seconda quelle classiche.
         let keys: Vec<String> = [format!(r"{STORE}\webcam"), format!(r"{STORE}\webcam\NonPackaged")]

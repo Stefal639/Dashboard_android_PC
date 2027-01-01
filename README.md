@@ -71,6 +71,13 @@ di amministratore. Senza, le app che la stanno già usando la mantengono (pulsan
 
 **Bloccare il PC:** scorri da sinistra a destra e premi il lucchetto.
 
+**Barra multimediale:** con le funzioni di Inventor o di un altro programma la barra a sinistra si chiude per lasciare
+spazio. Scorri da sinistra verso destra per richiamarla e verso sinistra per chiuderla (si chiude anche da sola);
+quando è aperta, un altro scorrimento verso destra offre il blocco del PC.
+
+**Se qualcosa non va:** in *Opzioni* premi *Mostra registro* e allega `log.txt` alla segnalazione. Inventor e
+DashboardPC vanno aperti normalmente, non come amministratore, altrimenti Windows non li lascia comunicare.
+
 **Sbloccare il PC con l'impronta:** attiva *Sblocca il PC con l'impronta del telefono* nella scheda *Opzioni*
 (Windows chiede il permesso di amministratore), poi scrivi la password di Windows nell'app sul telefono. Da quel
 momento, a PC bloccato, tocca lo schermo del telefono e appoggia il dito. Serve la password dell'account: il PIN

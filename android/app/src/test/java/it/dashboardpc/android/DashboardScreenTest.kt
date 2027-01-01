@@ -158,10 +158,13 @@ class DashboardScreenTest {
 
     /** Un paesaggio chiaro: il caso più difficile per la leggibilità. */
     private fun wallpaper(): ByteArray {
-        val bitmap = Bitmap.createBitmap(96, 54, Bitmap.Config.ARGB_8888)
-        for (y in 0 until 54) for (x in 0 until 96) {
-            bitmap.setPixel(x, y, android.graphics.Color.rgb(255 - y * 3, 200 - x, 120 + x))
+        val bitmap = Bitmap.createBitmap(1920, 1080, Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(1920 * 1080) { i ->
+            val (x, y) = i % 1920 / 20 to i / 1920 / 20
+            // Le righe sottili mostrano se l'immagine resta nitida.
+            if (i % 1920 % 160 < 2) android.graphics.Color.WHITE else android.graphics.Color.rgb(255 - y * 2, 240 - x, 150 + x)
         }
+        bitmap.setPixels(pixels, 0, 1920, 0, 0, 1920, 1080)
         return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
     }
 
@@ -186,6 +189,7 @@ class DashboardScreenTest {
     fun volumeSliderFollowsTheFingerAndClosesItself() {
         val buttons = listOf(PanelButton("a", "Linea", "M5 19L19 5"))
         show(playing.copy(panel = PanelInfo("Inventor – Schizzo", null, buttons)))
+        compose.onRoot().performTouchInput { swipeRight() }
         compose.onNodeWithContentDescription("Volume").performClick()
         compose.onNodeWithContentDescription("Regola volume").performTouchInput { down(bottomCenter) }
         compose.onNodeWithContentDescription("Regola volume").performTouchInput { moveTo(center) }
@@ -233,6 +237,34 @@ class DashboardScreenTest {
         compose.onNodeWithText("Blocca il PC").assertExists()
         compose.mainClock.advanceTimeBy(6_000)
         compose.onNodeWithText("Blocca il PC").assertDoesNotExist()
+    }
+
+    @Test
+    fun mediaBarLeavesRoomToTheFunctionsUntilSwiped() {
+        var state by mutableStateOf(playing.copy(panel = PanelInfo("Inventor", "Non è ancora pronto", emptyList())))
+        compose.setContent { DashboardApp(state, sent::add, { _, _ -> }, {}, {}) }
+        val pause = compose.onNodeWithContentDescription("Pausa")
+        pause.assertDoesNotExist()
+        screenshot("barra-chiusa")
+        compose.onRoot().performTouchInput { swipeRight() }
+        pause.assertExists()
+        compose.onNodeWithText("Blocca il PC").assertDoesNotExist()
+        compose.waitForIdle()
+        screenshot("barra-aperta")
+        compose.onRoot().performTouchInput { swipeLeft() }
+        pause.assertDoesNotExist()
+        // Da aperta, un altro scorrimento offre il blocco.
+        compose.onRoot().performTouchInput { swipeRight() }
+        compose.onRoot().performTouchInput { swipeRight() }
+        compose.onNodeWithText("Blocca il PC").assertExists()
+        compose.mainClock.advanceTimeBy(12_000)
+        pause.assertDoesNotExist()
+        // In riunione il microfono resta a portata di mano anche così.
+        state = state.copy(capture = Capture(microphone = CaptureState(inUse = true, blocked = false)))
+        compose.onNodeWithContentDescription("Blocca microfono").performClick()
+        assertEquals(listOf<ClientMessage>(ClientMessage.BlockMicrophone(true)), sent)
+        state = playing
+        pause.assertExists()
     }
 
     @Test

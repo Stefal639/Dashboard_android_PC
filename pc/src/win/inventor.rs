@@ -5,6 +5,7 @@
 
 use super::Wake;
 use super::dispatch::{self, Object};
+use super::elevation;
 use crate::log;
 use crate::panel::{ButtonAction, Command, CommandRef, INVENTOR_EXE, Task, inventor_context, views};
 use crate::settings::Settings;
@@ -15,12 +16,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{RPC_E_CALL_REJECTED, RPC_E_SERVERCALL_RETRYLATER};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 use windows::core::{Error, HRESULT};
 
 const POLL: Duration = Duration::from_millis(300);
 const COMMAND_LIMIT: Duration = Duration::from_secs(4);
 const LIST_LIMIT: Duration = Duration::from_secs(60);
 const BUSY: &str = "Inventor è occupato, riprova";
+/// Un errore passeggero non deve far sparire i pulsanti.
+const PROBLEM_AFTER: Duration = Duration::from_secs(5);
+const RECHECK_COMMANDS: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
@@ -62,6 +67,8 @@ impl Inventor {
                 wake,
                 app: None,
                 commands: None,
+                failing_since: None,
+                checked: Instant::now(),
             };
             worker.run(receiver);
         };
@@ -109,6 +116,9 @@ impl Inventor {
 #[derive(Serialize, Deserialize)]
 struct CommandCache {
     version: String,
+    /// Quanti ne dichiarava Inventor: mentre si avvia sono ancora pochi.
+    #[serde(default)]
+    count: i32,
     commands: Vec<Command>,
 }
 
@@ -118,7 +128,10 @@ struct Worker {
     wake: Arc<Wake>,
     cache: PathBuf,
     app: Option<Object>,
-    commands: Option<Vec<Command>>,
+    commands: Option<CommandCache>,
+    failing_since: Option<Instant>,
+    /// Ultima verifica dei comandi non trovati.
+    checked: Instant,
 }
 
 impl Worker {
@@ -157,11 +170,21 @@ impl Worker {
     /// Aggiorna il contesto e verifica i comandi dei pulsanti.
     fn update(&mut self) {
         let state = match self.context() {
-            Ok(context) => State { context, problem: None },
-            Err(e) if is_busy(&e) => return, // Resta valido l'ultimo stato.
+            Ok(context) => {
+                self.failing_since = None;
+                State { context, problem: None }
+            }
             Err(e) => {
-                self.app = None;
-                State { context: None, problem: Some(format!("Inventor non risponde ({})", e.code())) }
+                let busy = is_busy(&e);
+                if !busy {
+                    self.app = None;
+                }
+                let since = *self.failing_since.get_or_insert_with(Instant::now);
+                let known = self.shared.state.lock().unwrap().context.is_some();
+                if known && (busy || since.elapsed() < PROBLEM_AFTER) {
+                    return; // Resta valido l'ultimo stato.
+                }
+                State { context: None, problem: Some(describe(&e)) }
             }
         };
         self.publish(state);
@@ -199,8 +222,9 @@ impl Worker {
 
     fn context(&mut self) -> Result<Option<&'static str>, Error> {
         let app = self.app()?;
-        let mut environment =
-            app.object("UserInterfaceManager")?.object("ActiveEnvironment")?.text("InternalName")?;
+        // In certi momenti non c'è: il documento basta comunque a scegliere i pulsanti.
+        let active = app.object("UserInterfaceManager").and_then(|m| m.object("ActiveEnvironment"));
+        let mut environment = optional(active.and_then(|e| e.text("InternalName")))?.unwrap_or_default();
         if let Some(name) = optional(app.object("ActiveEditObject").and_then(|o| o.type_name()))? {
             environment.push(' ');
             environment.push_str(&name);
@@ -217,6 +241,10 @@ impl Worker {
     }
 
     fn resolve_buttons(&mut self) -> Result<(), Error> {
+        if self.checked.elapsed() > RECHECK_COMMANDS {
+            self.checked = Instant::now();
+            self.retry_missing()?;
+        }
         let missing: Vec<CommandRef> = {
             let resolved = self.shared.resolved.lock().unwrap();
             self.settings
@@ -250,6 +278,20 @@ impl Worker {
             log!("comandi non trovati in Inventor: {}", unknown.join(", "));
         }
         self.wake.wake();
+        Ok(())
+    }
+
+    /// Inventor carica molti comandi solo dopo l'avvio: se intanto sono cambiati, quelli
+    /// non trovati si cercano di nuovo.
+    fn retry_missing(&mut self) -> Result<(), Error> {
+        let read = match &self.commands {
+            Some(cache) if self.shared.resolved.lock().unwrap().values().any(Option::is_none) => cache.count,
+            _ => return Ok(()),
+        };
+        if self.definitions()?.number("Count")? != read {
+            self.commands = None;
+            self.shared.resolved.lock().unwrap().retain(|_, found| found.is_some());
+        }
         Ok(())
     }
 
@@ -296,14 +338,15 @@ impl Worker {
 
     fn load_commands(&mut self) -> Result<&Vec<Command>, Error> {
         let version = self.app()?.object("SoftwareVersion")?.text("DisplayVersion")?;
+        let definitions = self.definitions()?;
+        let count = definitions.number("Count")?;
         if self.commands.is_none() {
-            self.commands = self.read_cache().filter(|c| c.version == version).map(|c| c.commands);
+            self.commands = self.read_cache().filter(|c| c.version == version && c.count == count);
         }
         if self.commands.is_none() {
             let start = Instant::now();
-            let definitions = self.definitions()?;
             let mut commands = Vec::new();
-            for index in 1..=definitions.number("Count")? {
+            for index in 1..=count {
                 let Some(definition) = optional(definitions.item(index))? else { continue };
                 if let Some(id) = optional(definition.text("InternalName"))? {
                     let name = optional(definition.text("DisplayName"))?.unwrap_or_default();
@@ -311,13 +354,13 @@ impl Worker {
                 }
             }
             log!("Inventor {version}: {} comandi letti in {:?}", commands.len(), start.elapsed());
-            let cache = CommandCache { version, commands };
+            let cache = CommandCache { version, count, commands };
             if let Err(e) = serde_json::to_vec(&cache).map_err(Into::into).and_then(|d| std::fs::write(&self.cache, d)) {
                 log!("salvataggio dei comandi di Inventor: {e}");
             }
-            self.commands = Some(cache.commands);
+            self.commands = Some(cache);
         }
-        Ok(self.commands.get_or_insert_default())
+        Ok(&self.commands.as_ref().expect("appena letti").commands)
     }
 
     fn read_cache(&self) -> Option<CommandCache> {
@@ -338,6 +381,18 @@ impl Worker {
     }
 }
 
+/// Perché non ci sono pulsanti, in modo che l'utente possa rimediare.
+fn describe(e: &Error) -> String {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+    match (elevation::is_elevated(pid), elevation::is_elevated(std::process::id())) {
+        (true, false) => "Inventor è aperto come amministratore e Windows non ci lascia comunicare: chiudilo e riaprilo normalmente".into(),
+        (false, true) => "DashboardPC è aperto come amministratore e Windows non lo lascia comunicare con Inventor: chiudilo e riaprilo normalmente".into(),
+        _ if is_busy(e) => "Inventor è occupato: i pulsanti compaiono appena risponde".into(),
+        _ => format!("Inventor non è ancora pronto: i pulsanti compaiono appena risponde ({})", e.code()),
+    }
+}
+
 /// Con un dialogo aperto o un calcolo in corso Inventor rifiuta le chiamate.
 fn is_busy(e: &Error) -> bool {
     [RPC_E_CALL_REJECTED, RPC_E_SERVERCALL_RETRYLATER].contains(&e.code())
@@ -345,11 +400,11 @@ fn is_busy(e: &Error) -> bool {
 
 /// `None` se l'oggetto richiesto non c'è; gli errori di comunicazione restano tali.
 fn optional<T>(result: Result<T, Error>) -> Result<Option<T>, Error> {
-    const RPC_S_SERVER_UNAVAILABLE: i32 = 0x800706BA_u32 as i32;
-    const RPC_E_DISCONNECTED: i32 = 0x80010108_u32 as i32;
+    /// Inventor chiuso o non più raggiungibile, nelle forme in cui lo dice COM.
+    const GONE: [u32; 7] = [0x800706BA, 0x800706BE, 0x800706BF, 0x80010007, 0x80010012, 0x80010108, 0x800401FD];
     match result {
         Ok(value) => Ok(Some(value)),
-        Err(e) if is_busy(&e) || [RPC_S_SERVER_UNAVAILABLE, RPC_E_DISCONNECTED].contains(&e.code().0) => Err(e),
+        Err(e) if is_busy(&e) || GONE.contains(&(e.code().0 as u32)) => Err(e),
         Err(_) => Ok(None),
     }
 }

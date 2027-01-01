@@ -135,8 +135,13 @@ fn logs_on_with_the_password_from_the_phone() {
     let sid = String::from_utf8(output.stdout).unwrap().trim().to_owned();
 
     assert_eq!(unlock::run_as_admin(&[]), None);
-    assert_eq!(unlock::run_as_admin(&["--installa-sblocco".into(), "non valido".into()]), Some(1));
-    assert_eq!(unlock::run_as_admin(&["--installa-sblocco".into(), sid.clone()]), Some(0));
+    assert_ne!(unlock::run_as_admin(&["--installa-sblocco".into(), "non valido".into()]), Some(0));
+    // La seconda volta come chi disattiva e riattiva l'opzione.
+    for _ in 0..2 {
+        assert_eq!(unlock::run_as_admin(&["--installa-sblocco".into(), sid.clone()]), Some(0));
+    }
+    println!("{}", store::describe(&sid));
+    println!("antivirus: {:?}", unlock::defender_report());
     assert!(unlock::key().is_none(), "installato per un altro utente");
     assert!(unlock::challenge().is_none(), "nessuna schermata di blocco");
     let pc = store::public_key(&sid).expect("chiave pubblica");

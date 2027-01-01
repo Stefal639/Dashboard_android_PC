@@ -222,6 +222,7 @@ try {
   await until("stato collegato", async () => (await page.locator("#status").textContent()) === "Telefono collegato");
 
   console.log("colore di Windows:", last.theme?.accent, "- sfondo:", last.wallpaper?.image?.length ?? "assente");
+  if (last.wallpaper?.image) assert(last.wallpaper.image.startsWith("/9j/"), "lo sfondo deve essere un JPEG");
   assert.match(last.theme.accent, /^#[0-9A-F]{6}$/);
   send({ type: "show_desktop" });
   const desktop = await until("desktop", () => last.windows.items.length && last.windows.items.every((w) => w.minimized));
@@ -240,9 +241,15 @@ try {
   const policies = "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System";
   execFileSync("reg", ["add", policies, "/v", "DisableCAD", "/t", "REG_DWORD", "/d", "1", "/f"]);
   const sid = powershell("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value");
-  execFileSync(exe, ["--installa-sblocco", sid]);
-  const pc = Buffer.from(await until("chiave per lo sblocco", () => last.unlock_key?.key), "base64");
-  assert.equal(pc.length, 65);
+  let pc;
+  const install = async () => {
+    const before = last.unlock_key?.key;
+    execFileSync(exe, ["--installa-sblocco", sid]);
+    const key = () => last.unlock_key?.key !== before && last.unlock_key?.key;
+    pc = Buffer.from(await until("chiave per lo sblocco", key), "base64");
+    assert.equal(pc.length, 65);
+  };
+  await install();
   await page.locator("#unlock:checked").waitFor({ state: "attached" });
 
   const seal = (text, challenge) => {
@@ -274,6 +281,8 @@ try {
   };
   try {
     for (const time of ["primo", "secondo"]) {
+      // La seconda volta con il componente già usato da Windows e installato di nuovo.
+      if (time === "secondo") await install();
       await lock();
       console.log("blocco del PC: riuscito");
       await attempt(password);

@@ -43,6 +43,8 @@ for (const option of ["autostart", "wifi", "camera_switch", "unlock"]) {
   });
 }
 
+$("show-log").addEventListener("click", () => invoke("show_log").then(() => showError(null), showError));
+
 confirmTwice($("forget"), "Conferma", () =>
   invoke("forget_devices").then(() => showError(null), showError));
 

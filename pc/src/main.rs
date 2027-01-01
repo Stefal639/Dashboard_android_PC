@@ -7,9 +7,12 @@ mod app;
 fn main() {
     // Aperto come amministratore solo per un'operazione chiesta dalle opzioni.
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    use dashboard_pc::win::{camera_switch, unlock};
+    use dashboard_pc::win::{camera_switch, elevation, unlock};
     if let Some(code) = camera_switch::run_as_admin(&arguments).or_else(|| unlock::run_as_admin(&arguments)) {
         std::process::exit(code);
+    }
+    if elevation::restart_as_user(&arguments) {
+        return;
     }
     if let Err(e) = app::run() {
         fail(&e);

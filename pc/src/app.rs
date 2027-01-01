@@ -12,6 +12,7 @@ use dashboard_pc::win::{Program, WindowsDesktop, autostart, camera_switch, http,
 use dashboard_pc::win::start_menu::{self, StartApp};
 use dashboard_pc::{PORT, log, wifi};
 use serde::Serialize;
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -63,6 +64,7 @@ pub fn run() -> Result<()> {
             set_wifi,
             set_camera_switch,
             set_unlock,
+            show_log,
             get_calendars,
             add_calendar,
             remove_calendar,
@@ -85,10 +87,18 @@ pub fn run() -> Result<()> {
 }
 
 fn setup(app: &AppHandle) -> Result<()> {
-    let dir = PathBuf::from(std::env::var_os("APPDATA").context("variabile APPDATA mancante")?).join("DashboardPC");
+    let dir = data_dir()?;
     std::fs::create_dir_all(&dir).with_context(|| format!("creazione di {}", dir.display()))?;
-    log::init(&dir.join("log.txt"));
+    log::init(&log_path()?);
     log!("avvio, versione {}", env!("CARGO_PKG_VERSION"));
+    std::thread::spawn(|| {
+        unlock::log_state();
+        if let Some(report) = unlock::defender_report() {
+            log!("antivirus di Windows: {report}");
+        }
+        let (connected, authorized) = (camera_switch::cameras(), camera_switch::covered());
+        log!("videocamere: collegate {connected:?}, da spegnere {}", camera_switch::describe(&authorized));
+    });
 
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     // Solo 127.0.0.1: per la rete c'è il collegamento cifrato di `wifi`, se attivato.
@@ -318,6 +328,22 @@ fn set_unlock(backend: State<Backend>, enabled: bool) -> Result<(), String> {
     unlock::request(enabled)?;
     backend.server.desktop.refresh();
     Ok(())
+}
+
+/// Apre la cartella del registro, da allegare quando qualcosa non va.
+#[tauri::command]
+fn show_log() -> Result<(), String> {
+    let path = log_path().map_err(text)?;
+    let select = format!("/select,\"{}\"", path.display());
+    std::process::Command::new("explorer.exe").raw_arg(select).spawn().map(drop).map_err(|e| e.to_string())
+}
+
+fn log_path() -> Result<PathBuf> {
+    Ok(data_dir()?.join("log.txt"))
+}
+
+fn data_dir() -> Result<PathBuf> {
+    Ok(PathBuf::from(std::env::var_os("APPDATA").context("variabile APPDATA mancante")?).join("DashboardPC"))
 }
 
 #[tauri::command]

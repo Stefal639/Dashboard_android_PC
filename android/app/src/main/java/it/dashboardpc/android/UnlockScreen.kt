@@ -62,7 +62,13 @@ internal fun LockedScreen(pcName: String, start: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("$pcName è bloccato", color = TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            "$pcName è bloccato",
+            Modifier.plate(PillShape).padding(horizontal = 28.dp, vertical = 10.dp),
+            color = TextPrimary,
+            fontSize = 28.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
         Row(
             Modifier.pill(TileActive).padding(horizontal = 28.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -82,7 +88,7 @@ internal fun UnlockSetupScreen(unlock: UnlockUi) {
     val save = { if (valid) unlock.save(password) }
     HideFromScreenshots()
     Column(
-        Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+        Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).plate().padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text("Sblocca il PC con l'impronta", color = TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)

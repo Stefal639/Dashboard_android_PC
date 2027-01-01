@@ -1,6 +1,6 @@
 //! Colore principale e sfondo del desktop, per dare alla dashboard l'aspetto di Windows.
 
-use super::{Wake, icon};
+use super::Wake;
 use crate::log;
 use base64::Engine;
 use std::path::{Path, PathBuf};
@@ -9,24 +9,23 @@ use std::time::{Duration, SystemTime};
 use windows::UI::ViewManagement::{UIColorType, UISettings};
 use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICImagingFactory, WICBitmapDitherTypeNone,
-    WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+    CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR, IWICImagingFactory, WICBitmapDitherTypeNone,
+    WICBitmapEncoderNoCache, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
 };
-use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
-use windows::Win32::UI::Shell::{DesktopWallpaper, IDesktopWallpaper};
+use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, STREAM_SEEK_END, STREAM_SEEK_SET};
+use windows::Win32::UI::Shell::{DesktopWallpaper, IDesktopWallpaper, SHCreateMemStream};
 use windows::Win32::UI::WindowsAndMessaging::{SPI_GETDESKWALLPAPER, SystemParametersInfoW};
-use windows::core::{HSTRING, PWSTR, Result};
+use windows::core::{Error, HSTRING, PWSTR, Result};
 
 const POLL: Duration = Duration::from_secs(2);
-/// Il telefono la ingrandisce: così piccola, risulta sfumata e pesa pochissimo.
-const WIDTH: u32 = 96;
-const BLUR: usize = 2;
+/// Più o meno i punti dello schermo di un telefono.
+const WIDTH: u32 = 1920;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Theme {
     /// Come `#D98C5A`.
     pub accent: Option<String>,
-    /// PNG in base64.
+    /// JPEG in base64.
     pub wallpaper: Option<Arc<str>>,
 }
 
@@ -129,7 +128,7 @@ fn monitor_wallpapers() -> Result<Vec<String>> {
     }
 }
 
-/// Lo sfondo rimpicciolito e sfumato, in PNG.
+/// Lo sfondo in JPEG, rimpicciolito solo se è più grande di quanto serva al telefono.
 fn read(path: &Path) -> Result<Vec<u8>> {
     unsafe {
         let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_ALL)?;
@@ -138,43 +137,34 @@ fn read(path: &Path) -> Result<Vec<u8>> {
         let frame = decoder.GetFrame(0)?;
         let (mut width, mut height) = (0, 0);
         frame.GetSize(&mut width, &mut height)?;
-        let height = (u64::from(height) * u64::from(WIDTH) / u64::from(width.max(1))).clamp(1, 400) as u32;
+        let new_width = width.clamp(1, WIDTH);
+        let new_height = (u64::from(height) * u64::from(new_width) / u64::from(width.max(1))).clamp(1, 2 * u64::from(WIDTH)) as u32;
         let scaler = factory.CreateBitmapScaler()?;
-        scaler.Initialize(&frame, WIDTH, height, WICBitmapInterpolationModeFant)?;
+        scaler.Initialize(&frame, new_width, new_height, WICBitmapInterpolationModeFant)?;
+        let mut format = GUID_WICPixelFormat24bppBGR;
         let converter = factory.CreateFormatConverter()?;
-        converter.Initialize(
-            &scaler,
-            &GUID_WICPixelFormat32bppRGBA,
-            WICBitmapDitherTypeNone,
-            None,
-            0.0,
-            WICBitmapPaletteTypeCustom,
-        )?;
-        let mut pixels = vec![0u8; (WIDTH * height * 4) as usize];
-        converter.CopyPixels(std::ptr::null(), WIDTH * 4, &mut pixels)?;
-        for _ in 0..2 {
-            pixels = blur(&pixels, WIDTH as usize, height as usize);
-        }
-        icon::encode(&icon::Image { width: WIDTH, height, pixels }).ok_or_else(windows::core::Error::empty)
-    }
-}
+        converter.Initialize(&scaler, &format, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
 
-/// Media dei punti vicini.
-fn blur(pixels: &[u8], width: usize, height: usize) -> Vec<u8> {
-    let mut result = Vec::with_capacity(pixels.len());
-    for y in 0..height {
-        for x in 0..width {
-            let (rows, columns) = (y.saturating_sub(BLUR)..=(y + BLUR).min(height - 1), x.saturating_sub(BLUR)..=(x + BLUR).min(width - 1));
-            let count = (rows.clone().count() * columns.clone().count()) as u32;
-            let mut sum = [0u32; 3];
-            for (ny, nx) in rows.flat_map(|ny| columns.clone().map(move |nx| (ny, nx))) {
-                for (c, total) in sum.iter_mut().enumerate() {
-                    *total += u32::from(pixels[(ny * width + nx) * 4 + c]);
-                }
-            }
-            result.extend(sum.map(|s| (s / count) as u8));
-            result.push(255);
-        }
+        let stream = SHCreateMemStream(None).ok_or_else(Error::empty)?;
+        let encoder = factory.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null())?;
+        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let mut output = None;
+        encoder.CreateNewFrame(&mut output, std::ptr::null_mut())?;
+        let output = output.ok_or_else(Error::empty)?;
+        output.Initialize(None)?;
+        output.SetSize(new_width, new_height)?;
+        output.SetPixelFormat(&mut format)?;
+        output.WriteSource(&converter, std::ptr::null())?;
+        output.Commit()?;
+        encoder.Commit()?;
+
+        let mut size = 0;
+        stream.Seek(0, STREAM_SEEK_END, Some(&mut size))?;
+        stream.Seek(0, STREAM_SEEK_SET, None)?;
+        let mut bytes = vec![0u8; size as usize];
+        let mut read = 0;
+        stream.Read(bytes.as_mut_ptr().cast(), size as u32, Some(&mut read)).ok()?;
+        bytes.truncate(read as usize);
+        Ok(bytes)
     }
-    result
 }

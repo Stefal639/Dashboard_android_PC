@@ -14,8 +14,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,9 +30,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -61,6 +65,7 @@ private const val DESKTOP = "M3 5h18v11H3zM9 20h6M12 16v4M9.5 9.5l2.5 2.5 2.5-2.
 private const val NOTE =
     "M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0M19 16a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0"
 
+private const val BAR_CLOSES_MS = 10_000L
 private const val SLIDER_CLOSES_MS = 4_000L
 
 /** Distanza minima tra due invii del volume mentre il dito si muove. */
@@ -81,7 +86,7 @@ internal fun MediaColumn(state: DashboardState, send: (ClientMessage) -> Unit) {
         IconButton(DESKTOP, "Mostra desktop", Modifier.fillMaxWidth().height(44.dp)) {
             send(ClientMessage.ShowDesktop)
         }
-        if (state.capture != Capture()) CaptureButtons(state.capture, send)
+        if (state.capture != Capture()) Row(horizontalArrangement = Gap) { CaptureButtons(state.capture, send, Modifier.weight(1f)) }
         Box(Modifier.weight(1f)) {
             if (showSlider && state.volume != null) {
                 VolumePanel(state.volume, send) { showSlider = false }
@@ -92,27 +97,61 @@ internal fun MediaColumn(state: DashboardState, send: (ClientMessage) -> Unit) {
     }
 }
 
+/** Richiude la barra se nessuno la tocca per un po'. */
+@Composable
+internal fun ClosesWhenUnused(close: () -> Unit, content: @Composable () -> Unit) {
+    var touches by remember { mutableIntStateOf(0) }
+    LaunchedEffect(touches) {
+        delay(BAR_CLOSES_MS)
+        close()
+    }
+    Box(
+        Modifier.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    awaitPointerEvent(PointerEventPass.Initial)
+                    touches++
+                }
+            }
+        },
+    ) { content() }
+}
+
+/** Un segno sul bordo ricorda che la barra c'è; in riunione restano i suoi pulsanti. */
+@Composable
+internal fun CollapsedMedia(capture: Capture, send: (ClientMessage) -> Unit) {
+    if (capture != Capture()) {
+        Column(Modifier.width(52.dp).fillMaxHeight(), verticalArrangement = Gap) { CaptureButtons(capture, send) }
+    } else {
+        Box(Modifier.fillMaxHeight(), contentAlignment = Alignment.Center) {
+            Box(Modifier.width(4.dp).height(72.dp).clip(PillShape).background(Accent))
+        }
+    }
+}
+
 /** Compaiono solo mentre un'app usa il dispositivo, o finché è bloccato. */
 @Composable
-private fun CaptureButtons(capture: Capture, send: (ClientMessage) -> Unit) {
-    Row(horizontalArrangement = Gap) {
-        capture.microphone?.let {
-            CaptureButton(
-                if (it.blocked) MICROPHONE_OFF else MICROPHONE,
-                if (it.blocked) "Sblocca microfono" else "Blocca microfono",
-                if (it.blocked) Danger else Live,
-                Modifier.weight(1f),
-            ) { send(ClientMessage.BlockMicrophone(!it.blocked)) }
-        }
-        capture.camera?.let {
-            CaptureButton(
-                if (it.blocked) CAMERA_OFF else CAMERA,
-                if (it.blocked) "Sblocca videocamera" else "Blocca videocamera",
-                // Bloccata ma ancora accesa: non deve sembrare al sicuro.
-                if (it.blocked && it.inUse) Warning else if (it.blocked) Danger else Live,
-                Modifier.weight(1f),
-            ) { send(ClientMessage.BlockCamera(!it.blocked)) }
-        }
+private fun CaptureButtons(
+    capture: Capture,
+    send: (ClientMessage) -> Unit,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+) {
+    capture.microphone?.let {
+        CaptureButton(
+            if (it.blocked) MICROPHONE_OFF else MICROPHONE,
+            if (it.blocked) "Sblocca microfono" else "Blocca microfono",
+            if (it.blocked) Danger else Live,
+            modifier,
+        ) { send(ClientMessage.BlockMicrophone(!it.blocked)) }
+    }
+    capture.camera?.let {
+        CaptureButton(
+            if (it.blocked) CAMERA_OFF else CAMERA,
+            if (it.blocked) "Sblocca videocamera" else "Blocca videocamera",
+            // Bloccata ma ancora accesa: non deve sembrare al sicuro.
+            if (it.blocked && it.inUse) Warning else if (it.blocked) Danger else Live,
+            modifier,
+        ) { send(ClientMessage.BlockCamera(!it.blocked)) }
     }
 }
 
@@ -153,8 +192,13 @@ private fun Player(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Cover(cover, Modifier.weight(1f, fill = false).size(96.dp))
-            Label(track?.title?.ifEmpty { null } ?: "Nessun brano", primary = track != null)
-            if (!track?.artist.isNullOrEmpty()) Label(track.artist, primary = false)
+            Column(
+                Modifier.fillMaxWidth().plate(RoundedCornerShape(14.dp)).padding(horizontal = 6.dp, vertical = 3.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Label(track?.title?.ifEmpty { null } ?: "Nessun brano", primary = track != null)
+                if (!track?.artist.isNullOrEmpty()) Label(track.artist, primary = false)
+            }
         }
         if (track != null) {
             IconButton(

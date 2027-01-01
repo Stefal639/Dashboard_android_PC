@@ -20,7 +20,7 @@ internal val Background = Color(0xFF0C0B0A)
 private val Surface = Color(0xFF191614)
 
 /** Lascia intravedere lo sfondo. */
-internal val Tile = Surface.copy(alpha = 0.78f)
+internal val Tile = Surface.copy(alpha = 0.82f)
 internal val Danger = Color(0xFFB3403A)
 internal val TextPrimary = Color(0xFFF4F2F0)
 internal val TextSecondary = Color(0xFFA9A4A0)
@@ -46,6 +46,9 @@ internal fun parseAccent(text: String?): Color {
     while (color.luminance() < 0.3f) color = lerp(color, Color.White, 0.1f)
     return color
 }
+
+/** Fondo scuro per il testo che altrimenti starebbe direttamente sullo sfondo. */
+internal fun Modifier.plate(shape: Shape = TileShape) = clip(shape).background(Tile)
 
 /** Una pillola scura con il bordo del colore scelto in Windows. */
 @Composable

@@ -64,9 +64,30 @@ fn write_text(path: &str, name: &str, text: &str) -> Result<()> {
     write(path, name, REG_SZ, &bytes)
 }
 
+/// Il modulo registrato, anche se il file non c'è più.
+fn module() -> Option<PathBuf> {
+    read_text(&format!(r"{}\InprocServer32", class_key()), "").map(PathBuf::from)
+}
+
+/// Che cosa c'è davvero sul PC, per il registro del programma.
+pub fn describe(sid: &str) -> String {
+    let module = module();
+    format!(
+        "metodo registrato: {}; modulo: {} (file presente: {}); utente giusto: {}; chiave: {}; avvii: {}; passi: {}",
+        read_text(&provider_key(), "").is_some(),
+        module.as_ref().map_or("nessuno".into(), |m| m.display().to_string()),
+        module.is_some_and(|m| m.exists()),
+        user().is_some_and(|u| u == sid),
+        read(ROOT, "Chiave", RRF_RT_REG_BINARY).is_some(),
+        starts(),
+        trace(),
+    )
+}
+
 /// La chiave pubblica per il telefono, se lo sblocco è attivo per questo utente.
 pub fn public_key(sid: &str) -> Option<Vec<u8>> {
     read_text(&provider_key(), "")?;
+    module().filter(|m| m.exists())?;
     (user()? == sid).then(|| read(ROOT, "Chiave", RRF_RT_REG_BINARY)).flatten()
 }
 

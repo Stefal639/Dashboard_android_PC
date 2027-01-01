@@ -22,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,9 +49,17 @@ private val TapLimit = 24.dp
 /**
  * Scorrendo da sinistra verso destra, in qualunque punto, compare il pulsante
  * che blocca il PC. Servono due gesti, così non lo si blocca per sbaglio.
+ * [swipedRight] e [swipedLeft] rispondono `true` se il gesto serviva a loro.
  */
 @Composable
-internal fun LockSwipe(lock: () -> Unit, content: @Composable () -> Unit) {
+internal fun LockSwipe(
+    lock: () -> Unit,
+    swipedRight: () -> Boolean,
+    swipedLeft: () -> Boolean,
+    content: @Composable () -> Unit,
+) {
+    val currentRight by rememberUpdatedState(swipedRight)
+    val currentLeft by rememberUpdatedState(swipedLeft)
     var shown by remember { mutableStateOf(false) }
     val length = with(LocalDensity.current) { SwipeLength.toPx() }
     val tapLimit = with(LocalDensity.current) { TapLimit.toPx() }
@@ -80,13 +89,21 @@ internal fun LockSwipe(lock: () -> Unit, content: @Composable () -> Unit) {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     lists.scrolled = false
                     if (shown) return@awaitEachGesture
+                    var handled = false
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         val finger = event.changes.firstOrNull { it.id == down.id } ?: break
                         val moved = finger.position - down.position
-                        if (!lists.scrolled && moved.x > length && moved.x > 2 * abs(moved.y)) shown = true
+                        if (!handled && !lists.scrolled && abs(moved.x) > length && abs(moved.x) > 2 * abs(moved.y)) {
+                            handled = if (moved.x < 0) {
+                                currentLeft()
+                            } else {
+                                if (!currentRight()) shown = true
+                                true
+                            }
+                        }
                         // Da qui in poi il gesto non deve premere ciò che sta sotto.
-                        if (shown) finger.consume()
+                        if (handled) finger.consume()
                         // Strisciare lungo un pulsante largo non è un tocco. Gli elenchi
                         // vengono prima, quindi continuano a scorrere.
                         if (abs(moved.x) > tapLimit) {

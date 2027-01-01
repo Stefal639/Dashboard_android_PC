@@ -10,19 +10,23 @@ use dashboard_unlock::{PIPE, crypto, reply, store};
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::process::CommandExt;
 use std::sync::{OnceLock, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-use windows::core::{PWSTR, Result};
+use windows::core::{Error, HRESULT, PWSTR, Result};
 
 const INSTALL: &str = "--installa-sblocco";
 const REMOVE: &str = "--rimuovi-sblocco";
 static DLL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/unlock.dll"));
 /// Più di quanto la schermata di blocco attenda Windows.
 const ANSWER_LIMIT: Duration = Duration::from_secs(10);
+
+/// Un antivirus interviene entro pochi istanti.
+const STAYS_FOR: Duration = Duration::from_secs(3);
 
 /// Da chiamare all'avvio: `Some` se il programma è stato aperto solo per questo.
 pub fn run_as_admin(arguments: &[String]) -> Option<i32> {
@@ -31,16 +35,55 @@ pub fn run_as_admin(arguments: &[String]) -> Option<i32> {
         [command] if command == REMOVE => store::remove(),
         _ => return None,
     };
-    Some(i32::from(result.is_err()))
+    Some(result.map_or_else(|e| e.code().0, |()| 0))
 }
 
 /// Attiva o disattiva lo sblocco, con il consenso dell'utente.
 pub fn request(enabled: bool) -> std::result::Result<(), String> {
     let arguments = if enabled { format!("{INSTALL} {}", user()?) } else { REMOVE.to_owned() };
-    match elevation::run(&arguments)? {
-        0 => Ok(()),
-        _ => Err("Windows non ha permesso di completare l'operazione".into()),
+    let code = elevation::run(&arguments)?;
+    log_state();
+    if code != 0 {
+        let reason = Error::from_hresult(HRESULT(code as i32)).message();
+        return Err(format!("Windows non ha permesso di completare l'operazione: {reason} ({code:#x})"));
     }
+    let start = Instant::now();
+    while enabled && start.elapsed() < STAYS_FOR {
+        if key().is_none() {
+            log_state();
+            let detected = defender_report();
+            log!("rilevamenti dell'antivirus: {detected:?}");
+            return Err(match detected {
+                Some(_) => "L'antivirus di Windows ha rimosso il componente di sblocco: lo trovi in Sicurezza di Windows → Cronologia protezione".into(),
+                None => "Il componente di sblocco è stato rimosso subito dopo l'installazione, di solito da un antivirus: controlla la sua cronologia".into(),
+            });
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Ok(())
+}
+
+/// Annota nel registro che cosa è installato, per capire se qualcosa lo ha tolto.
+pub fn log_state() {
+    match user() {
+        Ok(sid) => log!("sblocco installato: {}", store::describe(&sid)),
+        Err(e) => log!("{e}"),
+    }
+}
+
+/// Le voci dell'antivirus di Windows che riguardano questo programma, se ce ne sono.
+pub fn defender_report() -> Option<String> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let output = std::process::Command::new("wevtutil.exe")
+        .args(["qe", "Microsoft-Windows-Windows Defender/Operational", "/c:20", "/rd:true", "/f:text"])
+        .arg("/q:*[System[(EventID=1116 or EventID=1117 or EventID=1121 or EventID=1123)]]")
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = text.split("Event[").filter(|e| e.contains("DashboardPC")).flat_map(str::lines).map(str::trim).collect();
+    let report: String = lines.join(" | ").chars().take(1500).collect();
+    (!report.is_empty()).then_some(report)
 }
 
 /// La chiave con cui il telefono cifra la password, se lo sblocco è attivo.

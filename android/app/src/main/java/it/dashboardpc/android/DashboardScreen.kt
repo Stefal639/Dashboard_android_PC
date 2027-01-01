@@ -1,11 +1,7 @@
 package it.dashboardpc.android
 
-import androidx.core.graphics.red
-import androidx.core.graphics.green
-import androidx.core.graphics.blue
-import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.graphics.ColorFilter
 import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -137,30 +133,19 @@ fun DashboardApp(
     }
 }
 
-/** Luminosità media, da 0 a 1. */
-private fun averageLight(image: ImageBitmap): Float {
-    val pixels = IntArray(image.width * image.height).also { image.readPixels(it) }
-    return pixels.map { (it.red + it.green + it.blue) / 765f }.average().toFloat()
-}
-
-/** Di quanto scurire lo sfondo perché resti visibile, ma mai invadente, chiaro o scuro che sia. */
-internal fun backgroundLight(average: Float) = (0.2f / average.coerceAtLeast(0.01f)).coerceIn(0.25f, 2f)
-
-/** Lo sfondo del desktop, così spento da non disturbare la lettura. */
+/** Lo sfondo del desktop, com'è: il testo ha sempre un fondo scuro suo. */
 @Composable
-private fun Wallpaper(png: ByteArray?) {
-    Crossfade(png, animationSpec = tween(1_500), label = "sfondo") { current ->
+private fun Wallpaper(picture: ByteArray?) {
+    Crossfade(picture, animationSpec = tween(1_500), label = "sfondo") { current ->
         val image = remember(current) {
             current?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap()
         }
         if (image != null) {
-            val light = remember(image) { backgroundLight(averageLight(image)) }
             Image(
                 image,
                 contentDescription = null,
                 Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
-                colorFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToScale(light, light, light, 1f) }),
                 filterQuality = FilterQuality.High,
             )
         }
@@ -211,14 +196,15 @@ private fun IdleScreen(
 
 @Composable
 private fun Message(title: String, detail: String) {
-    Column(
-        Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(title, color = TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(8.dp))
-        Text(detail, color = TextSecondary, fontSize = 17.sp, textAlign = TextAlign.Center)
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.plate().padding(horizontal = 32.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(title, color = TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Text(detail, color = TextSecondary, fontSize = 17.sp, textAlign = TextAlign.Center)
+        }
     }
 }
 
@@ -241,9 +227,23 @@ private fun ReadyScreen(
         UnlockSetupScreen(unlock)
         return
     }
-    LockSwipe(lock = { send(ClientMessage.Lock) }) {
+    // Con le funzioni di un programma lo spazio serve a loro: la barra si richiama.
+    val collapsible = state.panel != null
+    var mediaOpen by remember(collapsible) { mutableStateOf(false) }
+    LockSwipe(
+        lock = { send(ClientMessage.Lock) },
+        swipedRight = { (collapsible && !mediaOpen).also { if (it) mediaOpen = true } },
+        swipedLeft = { mediaOpen.also { mediaOpen = false } },
+    ) {
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            MediaColumn(state, send)
+            if (!collapsible) {
+                MediaColumn(state, send)
+            } else {
+                AnimatedVisibility(mediaOpen) {
+                    ClosesWhenUnused(close = { mediaOpen = false }) { MediaColumn(state, send) }
+                }
+                if (!mediaOpen) CollapsedMedia(state.capture, send)
+            }
             Box(Modifier.weight(1f)) {
                 val panel = state.panel
                 if (panel != null) PanelScreen(state, panel, send, open) else AppsScreen(state, send, open)
@@ -313,7 +313,12 @@ private fun PanelScreen(
         Column(Modifier.weight(1f).fillMaxWidth()) {
             SectionTitle(panel.title.uppercase())
             if (panel.hint != null) {
-                Text(panel.hint, Modifier.padding(4.dp), color = TextSecondary, fontSize = 16.sp)
+                Text(
+                    panel.hint,
+                    Modifier.padding(bottom = 6.dp).plate().padding(horizontal = 16.dp, vertical = 10.dp),
+                    color = TextPrimary,
+                    fontSize = 16.sp,
+                )
             }
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 104.dp),
@@ -475,8 +480,8 @@ private fun WindowActions(
 @Composable
 private fun SectionTitle(text: String) = Text(
     text,
-    Modifier.padding(start = 4.dp, bottom = 6.dp),
-    color = TextSecondary,
+    Modifier.padding(bottom = 6.dp).plate(PillShape).padding(horizontal = 12.dp, vertical = 3.dp),
+    color = TextPrimary,
     fontSize = 13.sp,
     fontWeight = FontWeight.SemiBold,
     letterSpacing = 1.5.sp,
@@ -652,7 +657,7 @@ private fun PairingScreen(phase: Phase.Pairing, submit: (String) -> Unit) {
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.widthIn(max = 320.dp)) {
+        Column(Modifier.widthIn(max = 360.dp).plate().padding(20.dp)) {
             Text("Abbina il PC", color = TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             Text("Digita il codice mostrato sullo schermo del PC.", color = TextSecondary, fontSize = 17.sp)
