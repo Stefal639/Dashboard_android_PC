@@ -67,7 +67,7 @@ frontale, dall'alto, destra), guarda la faccia selezionata o inquadra tutto.
 **Riunioni:** mentre un'app usa il microfono o la videocamera compaiono in alto a sinistra i pulsanti
 per bloccarli. Verde: in uso. Rosso: bloccato. Perché la videocamera si spenga anche durante una
 chiamata attiva *Spegni del tutto la videocamera* nella scheda *Opzioni*: Windows chiede una volta il permesso
-di amministratore. Senza, le app che la stanno già usando la mantengono (pulsante arancione). Il blocco vale per tutti i programmi finché non lo togli.
+di amministratore. Se non l'hai fatto, il primo tocco sul pulsante lo chiede sul PC. Senza, le app che la stanno già usando la mantengono (pulsante arancione). Il blocco vale per tutti i programmi finché non lo togli.
 
 **Bloccare il PC:** scorri da sinistra a destra e premi il lucchetto.
 
@@ -75,8 +75,7 @@ di amministratore. Senza, le app che la stanno già usando la mantengono (pulsan
 spazio. Scorri da sinistra verso destra per richiamarla e verso sinistra per chiuderla (si chiude anche da sola);
 quando è aperta, un altro scorrimento verso destra offre il blocco del PC.
 
-**Se qualcosa non va:** in *Opzioni* premi *Mostra registro* e allega `log.txt` alla segnalazione. Inventor e
-DashboardPC vanno aperti normalmente, non come amministratore, altrimenti Windows non li lascia comunicare.
+**Se qualcosa non va:** in *Opzioni* premi *Mostra registro* e allega `log.txt` alla segnalazione.
 
 **Sbloccare il PC con l'impronta:** attiva *Sblocca il PC con l'impronta del telefono* nella scheda *Opzioni*
 (Windows chiede il permesso di amministratore), poi scrivi la password di Windows nell'app sul telefono. Da quel
@@ -92,7 +91,7 @@ Google Calendar. Li legge il PC, quindi il telefono non ha bisogno di Internet. 
 incolla l'*Indirizzo segreto in formato iCal* di ogni calendario (Google Calendar → Impostazioni del
 calendario → Integra calendario). Non serve renderli pubblici. Si aggiornano ogni 5 minuti.
 
-**Aspetto:** il colore principale e lo sfondo, sfumato, sono quelli di Windows e cambiano con loro.
+**Aspetto:** il colore principale e lo sfondo sono quelli di Windows e cambiano con loro.
 
 **Sul telefono:**
 
@@ -110,9 +109,9 @@ L'orologio compare quando il PC è bloccato, inattivo da 10 minuti o scollegato.
 Passa il mouse sull'icona di DashboardPC vicino all'orologio: indica lo stato del collegamento.
 Il registro è in `%APPDATA%\DashboardPC\log.txt`.
 
-Le finestre aperte come amministratore si possono comandare solo se anche
-DashboardPC è avviato come amministratore. In quel caso lo saranno anche le app
-avviate dal telefono.
+Avvia DashboardPC e i programmi normalmente, non come amministratore: con privilegi diversi Windows non
+lascia comunicare DashboardPC con Inventor. Se lo avvii come amministratore, si riapre da solo nel modo
+normale. Le finestre aperte come amministratore restano quindi fuori dal suo controllo.
 
 Il programma e l'app Android vanno aggiornati insieme: se le versioni sono diverse
 il telefono lo segnala.
