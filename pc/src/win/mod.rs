@@ -1,17 +1,19 @@
 //! Accesso a Windows: elenco finestre, icone e comandi.
 
 pub mod autostart;
+mod capture;
 mod dispatch;
 mod icon;
 mod identity;
 mod inventor;
 mod keyboard;
 mod media;
+mod registry;
 pub mod start_menu;
 mod watcher;
 
 use crate::desktop::{Action, Desktop, IconStore, MediaCommand, Snapshot};
-use crate::panel::{self, ButtonAction, Command};
+use crate::panel::{self, ButtonAction, Command, Task};
 use crate::settings::Settings;
 use serde::Serialize;
 use inventor::Inventor;
@@ -23,6 +25,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use windows::Win32::Foundation::{E_ACCESSDENIED, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -85,7 +88,7 @@ impl WindowsDesktop {
         let programs = Programs::default();
         let wake = Arc::new(Wake::default());
         let inventor = Arc::new(Inventor::start(settings.clone(), wake.clone()));
-        let media = Arc::new(Media::start(wake.clone()));
+        let media = Arc::new(Media::start(settings.clone(), wake.clone()));
         let links = watcher::Links {
             icons: icons.clone(),
             settings: settings.clone(),
@@ -163,15 +166,22 @@ impl Desktop for WindowsDesktop {
     }
 
     fn press(&self, button: &str) -> Result<(), String> {
+        if let Some(view) = panel::find_view(button) {
+            return self.inventor.execute(view.task.clone());
+        }
         let profiles = self.settings.profiles();
         match &panel::find_button(&profiles, button).ok_or("Pulsante non più presente")?.action {
             ButtonAction::Keys { keys } => keyboard::send(&crate::keys::parse(keys)?),
-            ButtonAction::Inventor(command) => self.inventor.execute(command.clone()),
+            ButtonAction::Inventor(command) => self.inventor.execute(Task::Command(command.clone())),
         }
     }
 
     fn media(&self, command: MediaCommand) -> Result<(), String> {
         self.media.execute(command)
+    }
+
+    fn lock(&self) -> Result<(), String> {
+        unsafe { LockWorkStation() }.map_err(|e| format!("Blocco non riuscito: {}", e.message()))
     }
 }
 

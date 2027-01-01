@@ -143,6 +143,54 @@ pub fn icon_path(key: &str) -> Option<&'static str> {
         .map(String::as_str)
 }
 
+/// Ciò che si può chiedere a Inventor.
+#[derive(Debug, Clone)]
+pub enum Task {
+    Command(CommandRef),
+    /// Orienta il modello: un valore di ViewOrientationTypeEnum.
+    View(i32),
+    /// Inquadra tutto il modello.
+    Fit,
+}
+
+/// Una vista del modello. Sono fisse, per trovarle senza guardare.
+pub struct View {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub icon: &'static str,
+    pub contexts: &'static [&'static str],
+    pub task: Task,
+}
+
+pub fn views() -> &'static [View] {
+    static VIEWS: OnceLock<Vec<View>> = OnceLock::new();
+    VIEWS.get_or_init(|| {
+        let look_at = CommandRef {
+            commands: vec!["AppLookAtCmd".into()],
+            names: ["Guarda", "Guarda verso", "Look At", "View Face"].map(Into::into).to_vec(),
+        };
+        let view = |id, label, icon, task| View {
+            id,
+            label,
+            icon,
+            contexts: &["part", "sheetmetal", "sketch", "sketch3d", "assembly", "presentation"],
+            task,
+        };
+        vec![
+            view("view/iso", "Isometrica", "view-iso", Task::View(10759)),
+            view("view/front", "Frontale", "view-front", Task::View(10764)),
+            view("view/top", "Dall'alto", "view-top", Task::View(10754)),
+            view("view/right", "Destra", "view-right", Task::View(10755)),
+            view("view/face", "Faccia", "view-face", Task::Command(look_at)),
+            view("view/fit", "Tutto", "zoom", Task::Fit),
+        ]
+    })
+}
+
+pub fn find_view(id: &str) -> Option<&'static View> {
+    views().iter().find(|v| v.id == id)
+}
+
 /// Il pulsante indicato dall'identificativo prodotto da [`button_id`].
 pub fn find_button<'a>(profiles: &'a [Profile], id: &str) -> Option<&'a Button> {
     let mut parts = id.split('/');
@@ -483,6 +531,9 @@ mod tests {
 
     #[test]
     fn default_profiles_are_consistent() {
+        for view in views() {
+            assert!(icon_path(view.icon).is_some(), "{}", view.icon);
+        }
         for profile in [inventor_profile(), keyboard_profile("X", "x.exe")] {
             for context in &profile.contexts {
                 for (i, button) in context.buttons.iter().enumerate() {

@@ -22,6 +22,9 @@ struct Data {
     wifi: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     identity: Option<Identity>,
+    /// Chiavi del registro con cui abbiamo bloccato la videocamera.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    blocked_camera_keys: Vec<String>,
 }
 
 /// App scelta dall'utente per la dashboard.
@@ -118,6 +121,14 @@ impl Settings {
         let identity = create()?;
         self.update(|data| data.identity = Some(identity.clone()))?;
         Ok(identity)
+    }
+
+    pub fn blocked_camera_keys(&self) -> Vec<String> {
+        self.data.lock().unwrap().blocked_camera_keys.clone()
+    }
+
+    pub fn set_blocked_camera_keys(&self, keys: Vec<String>) -> Result<()> {
+        self.update(|data| data.blocked_camera_keys = keys)
     }
 
     /// La cartella dei dati del programma.

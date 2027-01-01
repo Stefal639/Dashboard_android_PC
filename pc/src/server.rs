@@ -238,6 +238,9 @@ impl<D: Desktop> Server<D> {
         if before.volume != new.volume {
             send(ws, &ServerMessage::Volume { volume: new.volume.clone() }).await?;
         }
+        if before.capture != new.capture {
+            send(ws, &ServerMessage::Capture { capture: new.capture.clone() }).await?;
+        }
         if old.is_none_or(|o| o.panel != new.panel) {
             send(ws, &ServerMessage::Panel { panel: new.panel.clone() }).await?;
         }
@@ -263,7 +266,7 @@ impl<D: Desktop> Server<D> {
                 }
                 ClientMessage::Press { id } => {
                     // Il pannello può essere cambiato mentre l'utente toccava.
-                    if snapshot.panel.iter().flat_map(|p| &p.buttons).any(|b| b.id == *id) {
+                    if snapshot.panel.iter().flat_map(|p| p.buttons.iter().chain(&p.views)).any(|b| b.id == *id) {
                         self.desktop.press(id)
                     } else {
                         Err("Il programma attivo è cambiato".into())
@@ -276,6 +279,16 @@ impl<D: Desktop> Server<D> {
                 }),
                 ClientMessage::Volume { level } => self.desktop.media(MediaCommand::Volume(*level)),
                 ClientMessage::Mute { muted } => self.desktop.media(MediaCommand::Mute(*muted)),
+                ClientMessage::BlockMicrophone { blocked } if snapshot.capture.microphone.is_some() => {
+                    self.desktop.media(MediaCommand::BlockMicrophone(*blocked))
+                }
+                ClientMessage::BlockCamera { blocked } if snapshot.capture.camera.is_some() => {
+                    self.desktop.media(MediaCommand::BlockCamera(*blocked))
+                }
+                ClientMessage::BlockMicrophone { .. } | ClientMessage::BlockCamera { .. } => {
+                    Err("La riunione è già terminata".into())
+                }
+                ClientMessage::Lock => self.desktop.lock(),
                 ClientMessage::Hello { .. } | ClientMessage::Pair { .. } => Ok(()),
             })
         };

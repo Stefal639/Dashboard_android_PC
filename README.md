@@ -61,6 +61,19 @@ momento, senza cavo, il telefono raggiunge il PC sulla stessa rete. Se ci sono e
 gli altri programmi che usano i controlli multimediali di Windows), con play/pausa, precedente e
 successivo. Toccando l'altoparlante compare il cursore del volume generale.
 
+**Viste di Inventor:** con un modello aperto, la colonna a destra orienta la vista (isometrica,
+frontale, dall'alto, destra), guarda la faccia selezionata o inquadra tutto.
+
+**Riunioni:** mentre un'app usa il microfono o la videocamera compaiono in alto a sinistra i pulsanti
+per bloccarli. Verde: in uso. Rosso: bloccato. Arancione: la videocamera è bloccata, ma l'app la sta
+ancora usando e va spenta da lì. Il blocco vale per tutti i programmi finché non lo togli.
+
+**Bloccare il PC:** scorri da sinistra a destra e premi il lucchetto.
+
+**Ora e impegni:** quando il PC è bloccato o inattivo il telefono mostra l'ora e i prossimi impegni di
+Google Calendar. Li legge dal telefono, che deve avere l'account Google con il calendario
+sincronizzato; la prima volta tocca *Mostra gli impegni* e concedi il permesso.
+
 **Sul telefono:**
 
 | | Tocco | Pressione lunga |
@@ -70,7 +83,7 @@ successivo. Toccando l'altoparlante compare il cursore del volume generale.
 
 Una lineetta sotto l'icona indica che l'app preferita è già aperta.
 
-Lo schermo del telefono si oscura quando il PC è bloccato, inattivo da 10 minuti o scollegato. Un tocco lo riaccende.
+L'orologio compare quando il PC è bloccato, inattivo da 10 minuti o scollegato. Un tocco riporta la dashboard.
 
 ## Se qualcosa non va
 

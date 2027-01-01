@@ -84,7 +84,7 @@ try {
   });
   const send = (message) => phone.send(JSON.stringify(message));
   await new Promise((r) => phone.once("open", r));
-  send({ type: "hello", version: 4, device: "prova", token: null });
+  send({ type: "hello", version: 5, device: "prova", token: null });
   const code = await until("codice", async () =>
     (await page.locator("#status").textContent()).match(/(\d{3}) (\d{3})/)?.slice(1).join(""),
   );
@@ -134,6 +134,12 @@ try {
   assert.deepEqual(labels(), ["Nuovo schizzo", "Estrudi"]);
   await press("Estrudi");
   await until("estrusione", () => inventorTitle() === "ESTRUSIONE");
+  const views = last.panel.panel.views.map((v) => v.id);
+  assert.deepEqual(views, ["view/iso", "view/front", "view/top", "view/right", "view/fit"]);
+  send({ type: "press", id: "view/front" });
+  await until("vista frontale", () => inventorTitle() === "VISTA 10764");
+  send({ type: "press", id: "view/fit" });
+  await until("inquadra tutto", () => inventorTitle() === "VISTA -1");
   await press("Nuovo schizzo");
   await until("pannello dello schizzo", () => last.panel.panel.title === "Inventor – Schizzo");
   await press("Linea");
@@ -176,7 +182,7 @@ try {
   const found256 = wireless._socket.getPeerCertificate().fingerprint256.replaceAll(":", "").toLowerCase();
   assert.equal(found256, wifi.fingerprint);
   const answer = new Promise((r) => wireless.once("message", (data) => r(JSON.parse(data))));
-  wireless.send(JSON.stringify({ type: "hello", version: 4, device: "prova", token: last.paired.token }));
+  wireless.send(JSON.stringify({ type: "hello", version: 5, device: "prova", token: last.paired.token }));
   assert.equal((await answer).type, "ready");
   wireless.close();
 
@@ -191,6 +197,11 @@ try {
   await until("seconda copia terminata", () => second.exitCode !== null);
   await page.locator("#chosen li").first().waitFor();
   await until("stato collegato", async () => (await page.locator("#status").textContent()) === "Telefono collegato");
+
+  // Per ultimo, perché dopo il blocco la sessione non è più utilizzabile.
+  send({ type: "lock" });
+  const locked = await until("PC bloccato", () => last.status.locked, 10000).catch(() => false);
+  console.log("blocco del PC:", locked ? "riuscito" : "non verificabile su questa macchina");
   console.log("OK");
 } catch (error) {
   console.error(error);

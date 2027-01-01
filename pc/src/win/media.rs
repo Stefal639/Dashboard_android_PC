@@ -1,12 +1,14 @@
-//! Brano in riproduzione e volume generale di Windows.
+//! Brano in riproduzione, volume generale e blocco di microfono e videocamera.
 //!
 //! Il brano arriva dai controlli multimediali di sistema, gli stessi dei tasti
 //! play/pausa della tastiera: funziona con Spotify, browser, VLC e così via.
 
 use super::Wake;
+use super::capture::Blocker;
 use crate::desktop::MediaCommand;
 use crate::log;
-use crate::protocol::{MediaInfo, VolumeInfo};
+use crate::protocol::{Capture, MediaInfo, VolumeInfo};
+use crate::settings::Settings;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use windows::Media::Control::{
@@ -36,6 +38,7 @@ pub struct State {
     /// Immagine in base64.
     pub cover: Option<Arc<str>>,
     pub volume: Option<VolumeInfo>,
+    pub capture: Capture,
 }
 
 type Request = (MediaCommand, mpsc::Sender<std::result::Result<(), String>>);
@@ -46,7 +49,7 @@ pub struct Media {
 }
 
 impl Media {
-    pub fn start(wake: Arc<Wake>) -> Self {
+    pub fn start(settings: Arc<Settings>, wake: Arc<Wake>) -> Self {
         let (requests, receiver) = mpsc::channel();
         let state = Arc::new(Mutex::new(State::default()));
         let shared = state.clone();
@@ -54,7 +57,14 @@ impl Media {
             .name("multimedia".into())
             .spawn(move || {
                 let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-                let worker = Worker { state: shared, wake, sessions: None, track_since: Instant::now(), reported: false };
+                let worker = Worker {
+                    state: shared,
+                    wake,
+                    sessions: None,
+                    track_since: Instant::now(),
+                    reported: false,
+                    blocker: Blocker::new(settings),
+                };
                 worker.run(receiver);
             })
             .expect("avvio del thread multimediale");
@@ -80,6 +90,7 @@ struct Worker {
     /// Da quando è in riproduzione il brano attuale.
     track_since: Instant,
     reported: bool,
+    blocker: Blocker,
 }
 
 impl Worker {
@@ -98,7 +109,11 @@ impl Worker {
 
     fn update(&mut self) {
         let old = self.state.lock().unwrap().clone();
-        let mut new = State { volume: endpoint().and_then(|e| read_volume(&e)).ok(), ..Default::default() };
+        let mut new = State {
+            volume: endpoint().and_then(|e| read_volume(&e)).ok(),
+            capture: self.blocker.state(),
+            ..Default::default()
+        };
         if let Ok(Some(session)) = self.session() {
             match self.read_track(&session, &old) {
                 Ok((track, cover)) => (new.track, new.cover) = (Some(track), cover),
@@ -169,6 +184,8 @@ impl Worker {
                 e.SetMute(level == 0, std::ptr::null())
             }),
             MediaCommand::Mute(muted) => endpoint().and_then(|e| unsafe { e.SetMute(muted, std::ptr::null()) }),
+            MediaCommand::BlockMicrophone(blocked) => return self.blocker.block_microphone(blocked),
+            MediaCommand::BlockCamera(blocked) => return self.blocker.block_camera(blocked),
             MediaCommand::Previous | MediaCommand::Toggle | MediaCommand::Next => {
                 let session = self.session().ok().flatten().ok_or("Nessun brano in riproduzione")?;
                 let request = match command {

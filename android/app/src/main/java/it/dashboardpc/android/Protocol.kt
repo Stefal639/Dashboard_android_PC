@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /** Messaggi scambiati con il PC. Il corrispondente Rust è in `protocol.rs`. */
-const val PROTOCOL_VERSION = 4
+const val PROTOCOL_VERSION = 5
 
 val protocolJson = Json {
     ignoreUnknownKeys = true
@@ -56,6 +56,19 @@ sealed interface ClientMessage {
     @Serializable
     @SerialName("mute")
     data class Mute(val muted: Boolean) : ClientMessage
+
+    @Serializable
+    @SerialName("block_microphone")
+    data class BlockMicrophone(val blocked: Boolean) : ClientMessage
+
+    @Serializable
+    @SerialName("block_camera")
+    data class BlockCamera(val blocked: Boolean) : ClientMessage
+
+    /** Blocca il PC, come Win+L. */
+    @Serializable
+    @SerialName("lock")
+    data object Lock : ClientMessage
 }
 
 @Serializable
@@ -116,6 +129,11 @@ sealed interface ServerMessage {
     @SerialName("volume")
     data class Volume(val volume: VolumeInfo? = null) : ServerMessage
 
+    /** Microfono e videocamera, se sul PC qualche app li sta usando. */
+    @Serializable
+    @SerialName("capture")
+    data class CaptureChanged(val capture: Capture) : ServerMessage
+
     @Serializable
     @SerialName("wifi")
     data class Wifi(val info: WifiInfo? = null) : ServerMessage
@@ -154,6 +172,8 @@ data class PanelInfo(
     val title: String,
     val hint: String? = null,
     val buttons: List<PanelButton>,
+    /** Viste del modello, sempre allo stesso posto. */
+    val views: List<PanelButton> = emptyList(),
 )
 
 @Serializable
@@ -196,3 +216,13 @@ data class MediaInfo(
 
 @Serializable
 data class VolumeInfo(val level: Int, val muted: Boolean)
+
+@Serializable
+data class Capture(val microphone: CaptureState? = null, val camera: CaptureState? = null)
+
+@Serializable
+data class CaptureState(
+    /** Un'app lo sta usando in questo momento. */
+    @SerialName("in_use") val inUse: Boolean,
+    val blocked: Boolean,
+)

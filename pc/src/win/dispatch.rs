@@ -2,9 +2,9 @@
 
 use windows::Win32::Foundation::DISP_E_EXCEPTION;
 use windows::Win32::System::Com::{
-    CLSIDFromProgID, DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPPARAMS, EXCEPINFO, IDispatch,
+    CLSIDFromProgID, DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS, EXCEPINFO, IDispatch,
 };
-use windows::Win32::System::Ole::GetActiveObject;
+use windows::Win32::System::Ole::{DISPID_PROPERTYPUT, GetActiveObject};
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{BSTR, Error, GUID, HRESULT, HSTRING, Interface, PCWSTR, Result};
 
@@ -30,8 +30,14 @@ impl Object {
             let mut id = 0;
             self.0.GetIDsOfNames(&GUID::zeroed(), &PCWSTR(wide.as_ptr()), 1, LOCALE, &mut id)?;
             args.reverse(); // COM vuole gli argomenti dall'ultimo al primo.
-            let params =
+            let mut params =
                 DISPPARAMS { rgvarg: args.as_mut_ptr(), cArgs: args.len() as u32, ..Default::default() };
+            // Nelle assegnazioni il valore va indicato con questo nome convenzionale.
+            let mut value_name = DISPID_PROPERTYPUT;
+            if flags == DISPATCH_PROPERTYPUT {
+                params.cNamedArgs = 1;
+                params.rgdispidNamedArgs = &mut value_name;
+            }
             let mut result = VARIANT::default();
             let mut exception = EXCEPINFO::default();
             let call = self.0.Invoke(
@@ -80,6 +86,10 @@ impl Object {
     pub fn item(&self, key: impl Into<VARIANT>) -> Result<Object> {
         let item = self.invoke("Item", DISPATCH_PROPERTYGET | DISPATCH_METHOD, vec![key.into()])?;
         Ok(Object(IDispatch::try_from(&item)?))
+    }
+
+    pub fn set(&self, name: &str, value: impl Into<VARIANT>) -> Result<()> {
+        self.invoke(name, DISPATCH_PROPERTYPUT, vec![value.into()]).map(drop)
     }
 
     pub fn call(&self, name: &str, args: Vec<VARIANT>) -> Result<()> {

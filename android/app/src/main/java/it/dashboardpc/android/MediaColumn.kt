@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -53,6 +54,10 @@ private const val PREVIOUS = "M18 6l-9 6 9 6zM6 6v12"
 private const val NEXT = "M6 6l9 6-9 6zM18 6v12"
 private const val SPEAKER = "M4 9.5v5h4l5 4v-13l-5 4zM16.5 9a4 4 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11"
 private const val SPEAKER_MUTED = "M4 9.5v5h4l5 4v-13l-5 4zM16.5 9.5l5 5M21.5 9.5l-5 5"
+private const val MICROPHONE = "M12 4a3 3 0 0 1 3 3v4a3 3 0 0 1-6 0V7a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v3M9 20h6"
+private const val MICROPHONE_OFF = "$MICROPHONE M4 4l16 16"
+private const val CAMERA = "M3 7h12v10H3zM15 11l6-3v8l-6-3"
+private const val CAMERA_OFF = "$CAMERA M4 4l16 16"
 private const val NOTE =
     "M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0M19 16a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0"
 
@@ -64,24 +69,71 @@ private const val VOLUME_EVERY_MS = 50L
 /** Dopo il rilascio il PC impiega un attimo a riferire il nuovo valore. */
 private const val VOLUME_SETTLES_MS = 1_200L
 
+private val Live = Color(0xFF1F6B45)
+private val Warning = Color(0xFFB36B00)
 private val Gap = Arrangement.spacedBy(8.dp)
 
-/** Brano in riproduzione e volume, sempre a portata di pollice. */
+/** Riunione in corso, brano in riproduzione e volume, sempre a portata di pollice. */
 @Composable
-internal fun MediaColumn(
-    track: MediaInfo?,
-    cover: ByteArray?,
-    volume: VolumeInfo?,
-    send: (ClientMessage) -> Unit,
-) {
+internal fun MediaColumn(state: DashboardState, send: (ClientMessage) -> Unit) {
     var showSlider by remember { mutableStateOf(false) }
-    Box(Modifier.width(96.dp).fillMaxHeight()) {
-        if (showSlider && volume != null) {
-            VolumePanel(volume, send) { showSlider = false }
-        } else {
-            Player(track, cover, volume, send) { showSlider = true }
+    Column(Modifier.width(96.dp).fillMaxHeight(), verticalArrangement = Gap) {
+        if (state.capture != Capture()) CaptureButtons(state.capture, send)
+        Box(Modifier.weight(1f)) {
+            if (showSlider && state.volume != null) {
+                VolumePanel(state.volume, send) { showSlider = false }
+            } else if (state.track != null || state.volume != null) {
+                Player(state.track, state.cover, state.volume, send) { showSlider = true }
+            }
         }
     }
+}
+
+/** Compaiono solo mentre un'app usa il dispositivo, o finché è bloccato. */
+@Composable
+private fun CaptureButtons(capture: Capture, send: (ClientMessage) -> Unit) {
+    Row(horizontalArrangement = Gap) {
+        capture.microphone?.let {
+            CaptureButton(
+                if (it.blocked) MICROPHONE_OFF else MICROPHONE,
+                if (it.blocked) "Sblocca microfono" else "Blocca microfono",
+                if (it.blocked) Danger else Live,
+                Modifier.weight(1f),
+            ) { send(ClientMessage.BlockMicrophone(!it.blocked)) }
+        }
+        capture.camera?.let {
+            CaptureButton(
+                if (it.blocked) CAMERA_OFF else CAMERA,
+                if (it.blocked) "Sblocca videocamera" else "Blocca videocamera",
+                // Bloccata ma ancora accesa: non deve sembrare al sicuro.
+                if (it.blocked && it.inUse) Warning else if (it.blocked) Danger else Live,
+                Modifier.weight(1f),
+            ) { send(ClientMessage.BlockCamera(!it.blocked)) }
+        }
+    }
+}
+
+@Composable
+private fun CaptureButton(
+    icon: String,
+    description: String,
+    color: Color,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    val haptics = LocalHapticFeedback.current
+    Box(
+        modifier
+            .height(52.dp)
+            .clip(TileShape)
+            .background(color)
+            .clickable {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onClick()
+            }
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) { VectorIcon(icon, 28.dp, TextPrimary) }
 }
 
 @Composable

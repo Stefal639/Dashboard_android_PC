@@ -6,7 +6,7 @@
 use super::Wake;
 use super::dispatch::{self, Object};
 use crate::log;
-use crate::panel::{ButtonAction, Command, CommandRef, INVENTOR_EXE, inventor_context};
+use crate::panel::{ButtonAction, Command, CommandRef, INVENTOR_EXE, Task, inventor_context, views};
 use crate::settings::Settings;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -30,7 +30,7 @@ pub struct State {
 }
 
 enum Request {
-    Execute { command: CommandRef, deadline: Instant, reply: mpsc::Sender<Result<(), String>> },
+    Execute { task: Task, deadline: Instant, reply: mpsc::Sender<Result<(), String>> },
     List { reply: mpsc::Sender<Result<Vec<Command>, String>> },
 }
 
@@ -85,9 +85,9 @@ impl Inventor {
         !matches!(self.shared.resolved.lock().unwrap().get(command), Some(None))
     }
 
-    pub fn execute(&self, command: CommandRef) -> Result<(), String> {
+    pub fn execute(&self, task: Task) -> Result<(), String> {
         let deadline = Instant::now() + COMMAND_LIMIT;
-        self.ask(COMMAND_LIMIT, |reply| Request::Execute { command, deadline, reply })
+        self.ask(COMMAND_LIMIT, |reply| Request::Execute { task, deadline, reply })
     }
 
     /// Tutti i comandi dell'Inventor installato.
@@ -125,11 +125,11 @@ impl Worker {
     fn run(mut self, requests: mpsc::Receiver<Request>) {
         loop {
             match requests.recv_timeout(POLL) {
-                Ok(Request::Execute { command, deadline, reply }) => {
+                Ok(Request::Execute { task, deadline, reply }) => {
                     // Oltre il limite l'utente ha già visto un errore: un comando
                     // eseguito in ritardo sarebbe una sorpresa.
                     if Instant::now() < deadline {
-                        let result = self.execute(&command);
+                        let result = self.execute(&task);
                         let _ = reply.send(self.explain(result));
                         self.update();
                     }
@@ -229,6 +229,10 @@ impl Worker {
                     ButtonAction::Inventor(command) if !resolved.contains_key(&command) => Some(command),
                     _ => None,
                 })
+                .chain(views().iter().filter_map(|v| match &v.task {
+                    Task::Command(command) if !resolved.contains_key(command) => Some(command.clone()),
+                    _ => None,
+                }))
                 .collect()
         };
         if missing.is_empty() {
@@ -267,7 +271,18 @@ impl Worker {
         self.app()?.object("CommandManager")?.object("ControlDefinitions")
     }
 
-    fn execute(&mut self, command: &CommandRef) -> Result<(), Error> {
+    fn execute(&mut self, task: &Task) -> Result<(), Error> {
+        let command = match task {
+            Task::Command(command) => command,
+            Task::View(_) | Task::Fit => {
+                let camera = self.app()?.object("ActiveView")?.object("Camera")?;
+                match task {
+                    Task::View(orientation) => camera.set("ViewOrientationType", *orientation)?,
+                    _ => camera.call("Fit", vec![])?,
+                }
+                return camera.call("Apply", vec![]);
+            }
+        };
         let Some(id) = self.resolve(command)? else {
             return Err(Error::new(HRESULT(0), "Comando non trovato: sceglilo nella configurazione sul PC"));
         };

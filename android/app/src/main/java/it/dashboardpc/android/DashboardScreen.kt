@@ -70,7 +70,7 @@ private val Background = Color(0xFF0E1116)
 internal val Tile = Color(0xFF1B2029)
 internal val TileActive = Color(0xFF17365A)
 internal val Accent = Color(0xFF4DA3FF)
-private val Danger = Color(0xFFB3403A)
+internal val Danger = Color(0xFFB3403A)
 private val NoticeInfo = Color(0xFF24527F)
 internal val TextPrimary = Color(0xFFF1F4F8)
 internal val TextSecondary = Color(0xFF9AA5B4)
@@ -88,6 +88,8 @@ fun DashboardApp(
     open: (favorite: FavoriteInfo, newWindow: Boolean) -> Unit,
     clearNotice: (Notice) -> Unit,
     setDimmed: (Boolean) -> Unit,
+    events: List<CalendarEvent>? = emptyList(),
+    askCalendar: () -> Unit = {},
 ) {
     MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Background)) {
         Box(Modifier.fillMaxSize().background(Background)) {
@@ -125,14 +127,18 @@ fun DashboardApp(
                     )
                 }
             }
-            Dimmer(state, setDimmed)
+            IdleScreen(state, setDimmed) { ClockScreen(events, askCalendar) }
         }
     }
 }
 
-/** Oscura lo schermo quando nessuno usa il PC; un tocco lo riaccende per un po'. */
+/** Sostituisce la dashboard quando nessuno usa il PC; un tocco la riporta per un po'. */
 @Composable
-private fun Dimmer(state: DashboardState, setDimmed: (Boolean) -> Unit) {
+private fun IdleScreen(
+    state: DashboardState,
+    setDimmed: (Boolean) -> Unit,
+    content: @Composable () -> Unit,
+) {
     val delayMs = when {
         state.phase == Phase.Connecting -> DIM_AFTER_DISCONNECT_MS
         state.phase == Phase.Ready && state.away -> 0L
@@ -162,7 +168,7 @@ private fun Dimmer(state: DashboardState, setDimmed: (Boolean) -> Unit) {
                 .fillMaxSize()
                 .background(Color.Black)
                 .pointerInput(Unit) { detectTapGestures { touches++ } },
-        )
+        ) { content() }
     }
 }
 
@@ -189,14 +195,18 @@ private fun ReadyScreen(
         Message("${state.pcName} è bloccato", "Sblocca il PC per usare la dashboard.")
         return
     }
-    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        // Senza lettore né dispositivo audio la colonna non servirebbe a nulla.
-        if (state.track != null || state.volume != null) {
-            MediaColumn(state.track, state.cover, state.volume, send)
-        }
-        Box(Modifier.weight(1f)) {
-            val panel = state.panel
-            if (panel != null) PanelScreen(state, panel, send, open) else AppsScreen(state, send, open)
+    LockSwipe(lock = { send(ClientMessage.Lock) }) {
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Senza nulla da comandare la colonna occuperebbe solo spazio.
+            if (state.track != null || state.volume != null || state.capture != Capture()) {
+                MediaColumn(state, send)
+            }
+            Box(Modifier.weight(1f)) {
+                val panel = state.panel
+                if (panel != null) PanelScreen(state, panel, send, open) else AppsScreen(state, send, open)
+            }
+            val views = state.panel?.views.orEmpty()
+            if (views.isNotEmpty()) ViewColumn(views, send)
         }
     }
 }
@@ -273,6 +283,32 @@ private fun PanelScreen(
             }
         }
         WindowStrip(state, send)
+    }
+}
+
+/** Viste del modello lungo il bordo destro, da premere senza guardare. */
+@Composable
+private fun ViewColumn(views: List<PanelButton>, send: (ClientMessage) -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    Column(Modifier.width(72.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        views.forEach { view ->
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(TileShape)
+                    .background(Tile)
+                    .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        send(ClientMessage.Press(view.id))
+                    },
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                VectorIcon(view.icon, 26.dp, Accent)
+                Text(view.label, color = TextPrimary, fontSize = 11.sp, lineHeight = 13.sp, maxLines = 1)
+            }
+        }
     }
 }
 

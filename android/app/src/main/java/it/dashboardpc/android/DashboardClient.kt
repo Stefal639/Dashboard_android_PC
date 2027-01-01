@@ -36,6 +36,7 @@ data class DashboardState(
     /** Immagine della copertina. */
     val cover: ByteArray? = null,
     val volume: VolumeInfo? = null,
+    val capture: Capture = Capture(),
     val locked: Boolean = false,
     val away: Boolean = false,
     val notice: Notice? = null,
@@ -160,6 +161,7 @@ class DashboardClient(
                 is ServerMessage.Media -> it.copy(track = message.track)
                 is ServerMessage.Cover ->
                     it.copy(cover = message.image?.let(Base64.getDecoder()::decode))
+                is ServerMessage.CaptureChanged -> it.copy(capture = message.capture)
                 is ServerMessage.Volume -> it.copy(volume = message.volume)
                 is ServerMessage.Ready -> it.copy(phase = Phase.Ready, pcName = message.pcName)
                 is ServerMessage.Icon ->

@@ -93,7 +93,7 @@ class DashboardClientTest {
         assertEquals(WindowInfo(5, "T", "A", "i", active = true, minimized = false), state.windows.single())
         assertEquals(listOf<Byte>(1, 2), state.icons.getValue("i").toList())
 
-        assertEquals("""{"type":"hello","version":4,"device":"Tel","token":"t"}""", pc.received.poll(5, TimeUnit.SECONDS))
+        assertEquals("""{"type":"hello","version":5,"device":"Tel","token":"t"}""", pc.received.poll(5, TimeUnit.SECONDS))
         client.send(ClientMessage.Activate(5))
         assertEquals("""{"type":"activate","id":5}""", pc.received.poll(5, TimeUnit.SECONDS))
 

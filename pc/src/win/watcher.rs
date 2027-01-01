@@ -10,7 +10,7 @@ use super::media::{self, Media};
 use super::{FavoriteWindows, Program, Programs, Wake, icon, start_menu};
 use crate::desktop::{Candidate, IconStore, Snapshot, windows_of};
 use crate::log;
-use crate::panel::{self, ButtonAction, INVENTOR_EXE};
+use crate::panel::{self, ButtonAction, INVENTOR_EXE, Task};
 use crate::protocol::{FavoriteInfo, PanelButton, PanelInfo, WindowInfo};
 use crate::settings::Settings;
 use std::cell::Cell;
@@ -222,8 +222,10 @@ impl Watcher {
         *self.links.favorite_windows.lock().unwrap() = favorite_windows;
         *self.links.programs.lock().unwrap() = self.programs(&identities);
         let panel = identities.get(&(active.0 as isize)).and_then(exe_name).and_then(|exe| self.panel(&exe));
-        let media::State { track, cover, volume } = self.links.media.state();
-        Snapshot { favorites, windows, panel, track, cover, volume, locked, away }
+        let media::State { track, cover, volume, capture } = self.links.media.state();
+        // In riunione si può stare a lungo senza toccare il mouse.
+        let away = away && capture == Default::default();
+        Snapshot { favorites, windows, panel, track, cover, volume, capture, locked, away }
     }
 
     /// I programmi aperti per cui si possono creare pulsanti.
@@ -255,7 +257,7 @@ impl Watcher {
         };
         let Some(context) = context else {
             let hint = hint.or_else(|| Some("Nessun pulsante per questo ambiente".into()));
-            return Some(PanelInfo { title: profile.name, hint, buttons: Vec::new() });
+            return Some(PanelInfo { title: profile.name, hint, buttons: Vec::new(), views: Vec::new() });
         };
         let buttons = context
             .buttons
@@ -273,7 +275,17 @@ impl Watcher {
         } else {
             format!("{} – {}", profile.name, context.name)
         };
-        Some(PanelInfo { title, hint, buttons })
+        let views = panel::views()
+            .iter()
+            .filter(|v| is_inventor && v.contexts.contains(&context.id.as_str()))
+            .filter(|v| !matches!(&v.task, Task::Command(c) if !inventor.is_available(c)))
+            .map(|v| PanelButton {
+                id: v.id.into(),
+                label: v.label.into(),
+                icon: panel::icon_path(v.icon).unwrap_or_default().into(),
+            })
+            .collect();
+        Some(PanelInfo { title, hint, buttons, views })
     }
 
     /// Ricava nome e icona dell'app la prima volta che la si incontra.

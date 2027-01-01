@@ -1,6 +1,6 @@
 use dashboard_pc::desktop::{Action, Desktop, IconStore, MediaCommand, Snapshot};
 use dashboard_pc::pairing::Pairing;
-use dashboard_pc::protocol::{ClientMessage, FavoriteInfo, MediaAction, MediaInfo, PanelButton, PanelInfo, ServerMessage, WindowInfo, VERSION};
+use dashboard_pc::protocol::{Capture, CaptureState, ClientMessage, FavoriteInfo, MediaAction, MediaInfo, PanelButton, PanelInfo, ServerMessage, WindowInfo, VERSION};
 use dashboard_pc::server::Server;
 use dashboard_pc::settings::{Favorite, Settings};
 use futures_util::{SinkExt, StreamExt};
@@ -44,6 +44,10 @@ impl Desktop for FakeDesktop {
         self.media.lock().unwrap().push(command);
         Ok(())
     }
+    fn lock(&self) -> Result<(), String> {
+        self.opened.lock().unwrap().push(("lock".into(), false));
+        Ok(())
+    }
 }
 
 struct Fixture {
@@ -78,7 +82,7 @@ async fn start(name: &str) -> Fixture {
     let favorite =
         FavoriteInfo { id: "Excel".into(), name: "Excel".into(), icon: Some(icon.clone()), open: false, active: false };
     let button = PanelButton { id: "a/b/0".into(), label: "Linea".into(), icon: "M0 0".into() };
-    let panel = PanelInfo { title: "Inventor".into(), hint: None, buttons: vec![button] };
+    let panel = PanelInfo { title: "Inventor".into(), hint: None, buttons: vec![button], views: vec![] };
     let snapshot = Snapshot { panel: Some(panel), favorites: vec![favorite], windows: vec![window(1, &icon), window(2, &icon)], ..Default::default() };
     let codes = Arc::new(Mutex::new(Vec::new()));
     let sink = codes.clone();
@@ -350,4 +354,24 @@ async fn sends_track_and_cover_only_when_they_change() {
     phone.send(ClientMessage::Close { id: 999 }).await; // La risposta segna che i precedenti sono arrivati.
     assert!(matches!(phone.recv().await, Some(ServerMessage::Error { .. })));
     assert_eq!(*f.server.desktop.media.lock().unwrap(), [MediaCommand::Next, MediaCommand::Volume(30)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn camera_can_be_blocked_only_while_offered() {
+    let f = start("capture").await;
+    let token = f.server.settings.add_device("Tel").unwrap();
+    let mut phone = Phone::connect(&f, Some(token)).await;
+    phone.skip_initial_state().await;
+    phone.send(ClientMessage::BlockCamera { blocked: true }).await;
+    assert!(matches!(phone.recv().await, Some(ServerMessage::Error { .. })));
+
+    let capture = Capture { microphone: None, camera: Some(CaptureState { in_use: true, blocked: false }) };
+    f.server.desktop.state.send_modify(|s| *s = Arc::new(Snapshot { capture: capture.clone(), ..(**s).clone() }));
+    assert_eq!(phone.recv().await, Some(ServerMessage::Capture { capture }));
+    phone.send(ClientMessage::BlockCamera { blocked: true }).await;
+    phone.send(ClientMessage::Lock).await;
+    phone.send(ClientMessage::BlockMicrophone { blocked: true }).await;
+    assert!(matches!(phone.recv().await, Some(ServerMessage::Error { .. })));
+    assert_eq!(*f.server.desktop.media.lock().unwrap(), [MediaCommand::BlockCamera(true)]);
+    assert_eq!(*f.server.desktop.opened.lock().unwrap(), [("lock".to_owned(), false)]);
 }

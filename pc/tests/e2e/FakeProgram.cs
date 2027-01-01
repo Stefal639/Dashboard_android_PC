@@ -44,6 +44,14 @@ public class CommandManager {
     public CommandManager() { ControlDefinitions = new ControlDefinitions(); }
     public ControlDefinitions ControlDefinitions { get; private set; }
 }
+public class Camera {
+    readonly Form form;
+    internal Camera(Form form) { this.form = form; }
+    public int ViewOrientationType { get; set; }
+    public void Fit() { ViewOrientationType = -1; }
+    public void Apply() { form.Text = "VISTA " + ViewOrientationType; }
+}
+public class View { public Camera Camera { get; internal set; } }
 public class UserInterfaceManager { public Named ActiveEnvironment { get; internal set; } }
 
 public class FakeInventor {
@@ -53,6 +61,7 @@ public class FakeInventor {
         CommandManager = new CommandManager();
         UserInterfaceManager = new UserInterfaceManager();
         SoftwareVersion = new SoftwareVersion();
+        ActiveView = new View { Camera = new Camera(form) };
         var commands = CommandManager.ControlDefinitions;
         commands.Add("PartNewSketchCmd", "Avvia schizzo 2D", () => SetSketch(true));
         // Nome diverso da quello previsto: va trovato comunque.
@@ -67,6 +76,7 @@ public class FakeInventor {
         UserInterfaceManager.ActiveEnvironment = new Named { InternalName = name };
     }
     public CommandManager CommandManager { get; private set; }
+    public View ActiveView { get; private set; }
     public UserInterfaceManager UserInterfaceManager { get; private set; }
     public SoftwareVersion SoftwareVersion { get; private set; }
     public object ActiveEditObject { get { return sketching ? (object)new PlanarSketch() : document; } }

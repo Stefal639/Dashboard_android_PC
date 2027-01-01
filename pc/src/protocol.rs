@@ -4,7 +4,7 @@
 use crate::wifi::WifiInfo;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -47,6 +47,14 @@ pub enum ClientMessage {
     Mute {
         muted: bool,
     },
+    BlockMicrophone {
+        blocked: bool,
+    },
+    BlockCamera {
+        blocked: bool,
+    },
+    /// Blocca il PC, come Win+L.
+    Lock,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -72,6 +80,8 @@ pub enum ServerMessage {
     Cover { image: Option<String> },
     /// `None` se il PC non ha un dispositivo audio.
     Volume { volume: Option<VolumeInfo> },
+    /// Microfono e videocamera, se qualche app li sta usando.
+    Capture { capture: Capture },
     Status { locked: bool, away: bool },
     Error { message: String },
 }
@@ -104,6 +114,9 @@ pub struct PanelInfo {
     /// Messaggio da mostrare se i pulsanti non sono disponibili.
     pub hint: Option<String>,
     pub buttons: Vec<PanelButton>,
+    /// Viste del modello, sempre allo stesso posto.
+    #[serde(default)]
+    pub views: Vec<PanelButton>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -135,4 +148,17 @@ pub struct MediaInfo {
 pub struct VolumeInfo {
     pub level: u8,
     pub muted: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+pub struct Capture {
+    pub microphone: Option<CaptureState>,
+    pub camera: Option<CaptureState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct CaptureState {
+    /// Un'app lo sta usando in questo momento.
+    pub in_use: bool,
+    pub blocked: bool,
 }
