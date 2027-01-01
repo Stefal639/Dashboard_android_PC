@@ -70,9 +70,15 @@ ancora usando e va spenta da lì. Il blocco vale per tutti i programmi finché n
 
 **Bloccare il PC:** scorri da sinistra a destra e premi il lucchetto.
 
+**Mostrare il desktop:** il pulsante in alto a sinistra riduce a icona tutte le finestre, come Win+D;
+premuto di nuovo le riporta.
+
 **Ora e impegni:** quando il PC è bloccato o inattivo il telefono mostra l'ora e i prossimi impegni di
-Google Calendar. Li legge dal telefono, che deve avere l'account Google con il calendario
-sincronizzato; la prima volta tocca *Mostra gli impegni* e concedi il permesso.
+Google Calendar. Li legge il PC, quindi il telefono non ha bisogno di Internet. Nella scheda *Calendari*
+incolla l'*Indirizzo segreto in formato iCal* di ogni calendario (Google Calendar → Impostazioni del
+calendario → Integra calendario). Non serve renderli pubblici. Si aggiornano ogni 5 minuti.
+
+**Aspetto:** il colore principale e lo sfondo, sfumato, sono quelli di Windows e cambiano con loro.
 
 **Sul telefono:**
 
@@ -104,6 +110,9 @@ Nella scheda *Opzioni* si possono revocare gli abbinamenti.
 
 Di norma ascolta solo su `127.0.0.1`, quindi non è raggiungibile dalla rete. Attivando il Wi-Fi apre
 la porta 38918 con un collegamento cifrato; il telefono accetta solo il certificato di quel PC.
+
+Gli indirizzi segreti dei calendari permettono a chiunque li conosca di leggerli. Restano solo sul PC, in
+`%APPDATA%\DashboardPC\config.json`. Per annullarne uno usa *Reimposta* nelle impostazioni di Google Calendar.
 
 ## Compilazione
 

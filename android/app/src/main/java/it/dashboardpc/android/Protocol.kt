@@ -3,9 +3,10 @@ package it.dashboardpc.android
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.time.Instant
 
 /** Messaggi scambiati con il PC. Il corrispondente Rust è in `protocol.rs`. */
-const val PROTOCOL_VERSION = 5
+const val PROTOCOL_VERSION = 6
 
 val protocolJson = Json {
     ignoreUnknownKeys = true
@@ -64,6 +65,11 @@ sealed interface ClientMessage {
     @Serializable
     @SerialName("block_camera")
     data class BlockCamera(val blocked: Boolean) : ClientMessage
+
+    /** Riduce a icona tutte le finestre, o le riporta, come Win+D. */
+    @Serializable
+    @SerialName("show_desktop")
+    data object ShowDesktop : ClientMessage
 
     /** Blocca il PC, come Win+L. */
     @Serializable
@@ -133,6 +139,21 @@ sealed interface ServerMessage {
     @Serializable
     @SerialName("capture")
     data class CaptureChanged(val capture: Capture) : ServerMessage
+
+    /** Impegni dei prossimi giorni, con ora (millisecondi dal 1970) e fuso del PC. */
+    @Serializable
+    @SerialName("calendar")
+    data class Calendar(val now: Long, val zone: String, val calendar: CalendarInfo) : ServerMessage
+
+    /** Il colore principale di Windows, come `#D98C5A`. */
+    @Serializable
+    @SerialName("theme")
+    data class Theme(val accent: String?) : ServerMessage
+
+    /** Sfondo del desktop, già sfumato: PNG in base64. */
+    @Serializable
+    @SerialName("wallpaper")
+    data class Wallpaper(val image: String?) : ServerMessage
 
     @Serializable
     @SerialName("wifi")
@@ -226,3 +247,23 @@ data class CaptureState(
     @SerialName("in_use") val inUse: Boolean,
     val blocked: Boolean,
 )
+
+@Serializable
+data class CalendarInfo(
+    /** Falso se sul PC non è stato aggiunto alcun calendario. */
+    val configured: Boolean,
+    val events: List<CalendarEvent>,
+)
+
+@Serializable
+data class CalendarEvent(
+    val title: String,
+    val location: String,
+    /** Millisecondi dal 1970. */
+    val start: Long,
+    val end: Long,
+    @SerialName("all_day") val allDay: Boolean,
+) {
+    val startsAt: Instant get() = Instant.ofEpochMilli(start)
+    val endsAt: Instant get() = Instant.ofEpochMilli(end)
+}

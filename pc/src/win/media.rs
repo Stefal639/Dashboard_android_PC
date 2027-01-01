@@ -131,7 +131,7 @@ impl Worker {
     /// Il lettore che riceverebbe i tasti multimediali della tastiera.
     fn session(&mut self) -> Result<Option<Session>> {
         if self.sessions.is_none() {
-            let request = SessionManager::RequestAsync().and_then(|r| wait(&r).and_then(|()| r.GetResults()));
+            let request = SessionManager::RequestAsync().and_then(|r| wait(&r, ANSWER_LIMIT).and_then(|()| r.GetResults()));
             if let Err(e) = &request
                 && !self.reported
             {
@@ -146,7 +146,7 @@ impl Worker {
 
     fn read_track(&mut self, session: &Session, old: &State) -> Result<(MediaInfo, Option<Arc<str>>)> {
         let request = session.TryGetMediaPropertiesAsync()?;
-        wait(&request)?;
+        wait(&request, ANSWER_LIMIT)?;
         let properties = request.GetResults()?;
         let playback = session.GetPlaybackInfo()?;
         let controls = playback.Controls()?;
@@ -193,7 +193,7 @@ impl Worker {
                     MediaCommand::Next => session.TrySkipNextAsync(),
                     _ => session.TryTogglePlayPauseAsync(),
                 };
-                match request.and_then(|r| wait(&r).and_then(|()| r.GetResults())) {
+                match request.and_then(|r| wait(&r, ANSWER_LIMIT).and_then(|()| r.GetResults())) {
                     Ok(false) => return Err("Il lettore non ha accettato il comando".into()),
                     other => other.map(drop),
                 }
@@ -204,11 +204,11 @@ impl Worker {
 }
 
 /// Attende un'operazione di WinRT, ma non all'infinito (`E_ABORT`).
-fn wait(operation: &impl Interface) -> Result<()> {
+pub fn wait(operation: &impl Interface, limit: Duration) -> Result<()> {
     let info: IAsyncInfo = operation.cast()?;
     let start = Instant::now();
     while info.Status()? == AsyncStatus::Started {
-        if start.elapsed() > ANSWER_LIMIT {
+        if start.elapsed() > limit {
             let _ = info.Cancel();
             return Err(Error::from(E_ABORT));
         }
@@ -220,7 +220,7 @@ fn wait(operation: &impl Interface) -> Result<()> {
 fn read_image(reference: &IRandomAccessStreamReference) -> Result<Arc<str>> {
     use base64::Engine;
     let request = reference.OpenReadAsync()?;
-    wait(&request)?;
+    wait(&request, ANSWER_LIMIT)?;
     let stream = request.GetResults()?;
     let size = stream.Size()?;
     if size == 0 || size > MAX_COVER {
@@ -228,7 +228,7 @@ fn read_image(reference: &IRandomAccessStreamReference) -> Result<Arc<str>> {
     }
     let buffer = Buffer::Create(size as u32)?;
     let request = stream.ReadAsync(&buffer, size as u32, InputStreamOptions::None)?;
-    wait(&request)?;
+    wait(&request, ANSWER_LIMIT)?;
     let buffer = request.GetResults()?;
     let mut bytes = vec![0; buffer.Length()? as usize];
     DataReader::FromBuffer(&buffer)?.ReadBytes(&mut bytes)?;

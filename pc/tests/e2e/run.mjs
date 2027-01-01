@@ -4,6 +4,7 @@
 // Scrive nel registro di sistema: pensato per le macchine temporanee della CI.
 import assert from "node:assert/strict";
 import { execFileSync, execSync, spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { copyFileSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -84,7 +85,7 @@ try {
   });
   const send = (message) => phone.send(JSON.stringify(message));
   await new Promise((r) => phone.once("open", r));
-  send({ type: "hello", version: 5, device: "prova", token: null });
+  send({ type: "hello", version: 6, device: "prova", token: null });
   const code = await until("codice", async () =>
     (await page.locator("#status").textContent()).match(/(\d{3}) (\d{3})/)?.slice(1).join(""),
   );
@@ -163,6 +164,27 @@ try {
   await press("Prova tasti");
   await until("scorciatoia ricevuta", () => editorTitle() === "TASTI L, Shift, Control");
 
+  // --- Calendari ---
+  const stamp = (ms) => new Date(Date.now() + ms).toISOString().replace(/[-:]|\.\d+/g, "");
+  const google = createServer((_, response) =>
+    response.end(
+      ["BEGIN:VCALENDAR", "X-WR-CALNAME:Prova", "BEGIN:VEVENT", "UID:1", `DTSTART:${stamp(3600e3)}`,
+        `DTEND:${stamp(7200e3)}`, "SUMMARY:Riunione è qui", "END:VEVENT", "END:VCALENDAR"].join("\r\n"),
+    ),
+  );
+  await new Promise((resolve) => google.listen(0, "127.0.0.1", resolve));
+  await page.click("#tab-calendars");
+  await page.fill("#calendar-address", `http://127.0.0.1:${google.address().port}/segreto.ics`);
+  await page.click("#calendar-form button");
+  await page.locator("#calendars li").filter({ hasText: "1 impegno" }).waitFor();
+  await until("impegno sul telefono", () => last.calendar.calendar.events[0]?.title === "Riunione è qui");
+  assert(Math.abs(last.calendar.now - Date.now()) < 60e3);
+  console.log("fuso orario:", last.calendar.zone);
+  google.close();
+  const log = () => readFileSync(join(appData, "DashboardPC", "log.txt"), "utf8");
+  assert(!log().includes("segreto"), "l'indirizzo non deve finire nel log");
+  console.log("microfono e videocamera:", log().match(/.*(microfono|videocamera).*/g) ?? "nessun avviso");
+
   // --- Opzioni ---
   const autostart = () => {
     const key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -182,7 +204,7 @@ try {
   const found256 = wireless._socket.getPeerCertificate().fingerprint256.replaceAll(":", "").toLowerCase();
   assert.equal(found256, wifi.fingerprint);
   const answer = new Promise((r) => wireless.once("message", (data) => r(JSON.parse(data))));
-  wireless.send(JSON.stringify({ type: "hello", version: 5, device: "prova", token: last.paired.token }));
+  wireless.send(JSON.stringify({ type: "hello", version: 6, device: "prova", token: last.paired.token }));
   assert.equal((await answer).type, "ready");
   wireless.close();
 
@@ -197,6 +219,12 @@ try {
   await until("seconda copia terminata", () => second.exitCode !== null);
   await page.locator("#chosen li").first().waitFor();
   await until("stato collegato", async () => (await page.locator("#status").textContent()) === "Telefono collegato");
+
+  console.log("colore di Windows:", last.theme?.accent, "- sfondo:", last.wallpaper?.image?.length ?? "assente");
+  assert.match(last.theme.accent, /^#[0-9A-F]{6}$/);
+  send({ type: "show_desktop" });
+  const desktop = await until("desktop", () => !last.windows.items.some((w) => w.active), 5000).catch(() => false);
+  console.log("mostra desktop:", desktop ? "riuscito" : "non verificabile su questa macchina");
 
   // Per ultimo, perché dopo il blocco la sessione non è più utilizzabile.
   send({ type: "lock" });

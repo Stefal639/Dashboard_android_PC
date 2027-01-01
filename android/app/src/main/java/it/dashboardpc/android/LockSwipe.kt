@@ -25,7 +25,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -44,6 +43,7 @@ import kotlin.math.abs
 private const val PADLOCK = "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3M12 14.5v2.5"
 private const val CLOSES_AFTER_MS = 4_000L
 private val SwipeLength = 90.dp
+private val TapLimit = 24.dp
 
 /**
  * Scorrendo da sinistra verso destra, in qualunque punto, compare il pulsante
@@ -53,6 +53,7 @@ private val SwipeLength = 90.dp
 internal fun LockSwipe(lock: () -> Unit, content: @Composable () -> Unit) {
     var shown by remember { mutableStateOf(false) }
     val length = with(LocalDensity.current) { SwipeLength.toPx() }
+    val tapLimit = with(LocalDensity.current) { TapLimit.toPx() }
     // Riportare indietro un elenco orizzontale non è una richiesta di blocco.
     val lists = remember {
         object : NestedScrollConnection {
@@ -86,6 +87,11 @@ internal fun LockSwipe(lock: () -> Unit, content: @Composable () -> Unit) {
                         if (!lists.scrolled && moved.x > length && moved.x > 2 * abs(moved.y)) shown = true
                         // Da qui in poi il gesto non deve premere ciò che sta sotto.
                         if (shown) finger.consume()
+                        // Strisciare lungo un pulsante largo non è un tocco. Gli elenchi
+                        // vengono prima, quindi continuano a scorrere.
+                        if (abs(moved.x) > tapLimit) {
+                            awaitPointerEvent(PointerEventPass.Main).changes.forEach { it.consume() }
+                        }
                         if (!finger.pressed) break
                     }
                 }
@@ -109,8 +115,7 @@ internal fun LockSwipe(lock: () -> Unit, content: @Composable () -> Unit) {
                 Modifier
                     .width(190.dp)
                     .fillMaxHeight()
-                    .clip(TileShape)
-                    .background(TileActive)
+                    .pill(TileActive, TileShape)
                     .clickable {
                         shown = false
                         lock()

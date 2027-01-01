@@ -3,11 +3,12 @@
 use anyhow::{Context, Result};
 use base64::Engine;
 use dashboard_pc::adb::{self, UsbStatus};
+use dashboard_pc::calendar::{CalendarStatus, Calendars};
 use dashboard_pc::pairing::Pairing;
 use dashboard_pc::panel::{self, Command, INVENTOR_EXE, Profile};
 use dashboard_pc::server::Server;
 use dashboard_pc::settings::{Favorite, Settings};
-use dashboard_pc::win::{Program, WindowsDesktop, autostart};
+use dashboard_pc::win::{Program, WindowsDesktop, autostart, http};
 use dashboard_pc::win::start_menu::{self, StartApp};
 use dashboard_pc::{PORT, log, wifi};
 use serde::Serialize;
@@ -60,6 +61,9 @@ pub fn run() -> Result<()> {
             inventor_commands,
             set_autostart,
             set_wifi,
+            get_calendars,
+            add_calendar,
+            remove_calendar,
             forget_devices,
         ])
         .setup(|app| {
@@ -92,6 +96,7 @@ fn setup(app: &AppHandle) -> Result<()> {
 
     let settings = Arc::new(Settings::load(dir.join("config.json"))?);
     let first_run = settings.favorites().is_empty();
+    let calendars = Arc::new(Calendars::new(settings.clone(), http::get));
     let server = Arc::new(Server {
         desktop: WindowsDesktop::start(settings.clone()),
         settings,
@@ -101,9 +106,11 @@ fn setup(app: &AppHandle) -> Result<()> {
         connected: AtomicUsize::new(0),
         revoked: watch::Sender::new(()),
         wifi: watch::Sender::new(None),
+        calendars: calendars.clone(),
     });
     let usb = Arc::new(watch::Sender::new(UsbStatus::default()));
     runtime.spawn(server.clone().run(listener));
+    runtime.spawn(calendars.run());
     runtime.spawn(adb::run(PORT, usb.clone()));
     runtime.spawn(wifi::run(server.clone(), server.settings.clone(), wifi::PORT));
     app.manage(Backend { server, usb, _runtime: runtime });
@@ -291,6 +298,21 @@ fn set_autostart(enabled: bool) -> Result<(), String> {
 #[tauri::command]
 fn set_wifi(backend: State<Backend>, enabled: bool) -> Result<(), String> {
     backend.server.settings.set_wifi(enabled).map_err(text)
+}
+
+#[tauri::command]
+fn get_calendars(backend: State<Backend>) -> Vec<CalendarStatus> {
+    backend.server.calendars.status()
+}
+
+#[tauri::command(async)]
+fn add_calendar(backend: State<Backend>, address: String) -> Result<(), String> {
+    backend.server.calendars.add(&address)
+}
+
+#[tauri::command]
+fn remove_calendar(backend: State<Backend>, index: usize) -> Result<(), String> {
+    backend.server.calendars.remove(index)
 }
 
 #[tauri::command]

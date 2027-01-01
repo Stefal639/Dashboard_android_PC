@@ -3,6 +3,7 @@
 pub mod autostart;
 mod capture;
 mod dispatch;
+pub mod http;
 mod icon;
 mod identity;
 mod inventor;
@@ -10,6 +11,7 @@ mod keyboard;
 mod media;
 mod registry;
 pub mod start_menu;
+mod theme;
 mod watcher;
 
 use crate::desktop::{Action, Desktop, IconStore, MediaCommand, Snapshot};
@@ -24,10 +26,11 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use windows::Win32::Foundation::{E_ACCESSDENIED, HWND, LPARAM, WPARAM};
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
+use windows::Win32::UI::Shell::{IShellDispatch4, Shell};
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, GA_ROOTOWNER, GetAncestor, GetForegroundWindow, GetLastActivePopup, IsIconic, IsWindow,
     IsWindowVisible, PostMessageW, PostThreadMessageW, SC_CLOSE, SC_MINIMIZE, SC_RESTORE, SetForegroundWindow,
@@ -97,6 +100,7 @@ impl WindowsDesktop {
             inventor: inventor.clone(),
             media: media.clone(),
             wake: wake.clone(),
+            theme: theme::start(wake.clone()),
         };
         std::thread::Builder::new()
             .name("finestre".into())
@@ -178,6 +182,16 @@ impl Desktop for WindowsDesktop {
 
     fn media(&self, command: MediaCommand) -> Result<(), String> {
         self.media.execute(command)
+    }
+
+    fn show_desktop(&self) -> Result<(), String> {
+        // Lo fa la shell stessa: funziona anche se in primo piano c'è una finestra
+        // aperta come amministratore, che ignorerebbe i tasti Win+D.
+        com_thread(|| unsafe {
+            let shell: IShellDispatch4 = CoCreateInstance(&Shell, None, CLSCTX_ALL)?;
+            shell.ToggleDesktop()
+        })
+        .map_err(|e| format!("Impossibile mostrare il desktop: {}", e.message()))
     }
 
     fn lock(&self) -> Result<(), String> {

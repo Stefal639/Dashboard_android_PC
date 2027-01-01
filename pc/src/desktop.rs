@@ -34,6 +34,10 @@ pub struct Snapshot {
     pub cover: Option<Arc<str>>,
     pub volume: Option<VolumeInfo>,
     pub capture: Capture,
+    /// Colore principale di Windows, come `#D98C5A`.
+    pub accent: Option<String>,
+    /// Sfondo del desktop già sfumato, in base64.
+    pub wallpaper: Option<Arc<str>>,
     pub locked: bool,
     /// Nessuno sta usando il PC: il telefono può oscurare lo schermo.
     pub away: bool,
@@ -71,6 +75,8 @@ pub trait Desktop: Send + Sync + 'static {
     /// Preme un pulsante del pannello.
     fn press(&self, button: &str) -> Result<(), String>;
     fn media(&self, command: MediaCommand) -> Result<(), String>;
+    /// Riduce a icona tutte le finestre, o le riporta.
+    fn show_desktop(&self) -> Result<(), String>;
     /// Blocca il PC.
     fn lock(&self) -> Result<(), String>;
 }

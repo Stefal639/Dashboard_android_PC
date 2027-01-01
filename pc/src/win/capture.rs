@@ -1,21 +1,32 @@
 //! Uso di microfono e videocamera da parte delle app, e loro blocco.
 //!
-//! Windows annota nel registro chi li sta usando: è la fonte dell'icona che
-//! compare vicino all'orologio. Il microfono si blocca silenziando i dispositivi;
+//! Il microfono è in uso se un programma ha una registrazione attiva; per la
+//! videocamera lo dice il sistema multimediale di Windows. Le versioni meno recenti
+//! lo annotano anche nel registro, che si controlla in più. Il microfono si blocca silenziando i dispositivi;
 //! la videocamera togliendo alle app il permesso, come in Impostazioni → Privacy.
 
+use super::identity::process_name;
 use super::registry;
 use crate::log;
 use crate::protocol::{Capture, CaptureState};
 use crate::settings::Settings;
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::c_void;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{DEVICE_STATE_ACTIVE, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture};
+use windows::Win32::Media::Audio::{
+    AudioSessionStateActive, DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceCollection,
+    IMMDeviceEnumerator, MMDeviceEnumerator, eCapture,
+};
+use windows::Win32::Media::MediaFoundation::{
+    IMFSensorActivitiesReport, IMFSensorActivitiesReportCallback, IMFSensorActivitiesReportCallback_Impl,
+    IMFSensorActivityMonitor, MF_VERSION, MFSTARTUP_LITE,
+};
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount64};
-use windows::core::Result;
+use windows::core::{Error, HRESULT, Interface, PCSTR, PCWSTR, Ref, Result, implement, s, w};
 
 const STORE: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
 const CAMERA_STOPS_WITHIN: Duration = Duration::from_millis(2500);
@@ -24,25 +35,50 @@ pub struct Blocker {
     settings: Arc<Settings>,
     /// Microfoni visti durante il blocco; `true` se silenziati da noi.
     blocked_microphones: BTreeMap<String, bool>,
+    cameras: Option<CameraMonitor>,
+    /// Ultimi utilizzatori annotati nel log, di microfono e videocamera.
+    reported: [BTreeSet<String>; 2],
 }
 
 impl Blocker {
     pub fn new(settings: Arc<Settings>) -> Self {
-        Self { settings, blocked_microphones: BTreeMap::new() }
+        let cameras = CameraMonitor::start()
+            .inspect_err(|e| log!("controllo della videocamera non disponibile: {e}"))
+            .ok();
+        Self { settings, blocked_microphones: BTreeMap::new(), cameras, reported: Default::default() }
     }
 
     /// Un dispositivo compare se un'app lo usa. Resta finché è bloccato: molte
     /// app lo rilasciano quando è spento, e serve poterlo riattivare.
     pub fn state(&mut self) -> Capture {
-        let in_use = is_in_use("microphone");
+        let users = microphone_users().unwrap_or_default();
+        let in_use = !users.is_empty();
+        self.report(0, "microfono", users);
         let microphone = (in_use || !self.blocked_microphones.is_empty())
             .then(|| CaptureState { in_use, blocked: self.microphones_blocked().unwrap_or(false) })
             .filter(|s| s.in_use || s.blocked);
 
-        let in_use = is_in_use("webcam");
+        let users = self.camera_users();
+        let in_use = !users.is_empty();
+        self.report(1, "videocamera", users);
         let blocked = self.camera_blocked();
         let camera = (in_use || blocked).then_some(CaptureState { in_use, blocked });
         Capture { microphone, camera }
+    }
+
+    fn camera_users(&self) -> BTreeSet<String> {
+        let mut users = registry_users("webcam");
+        users.extend(self.cameras.iter().flat_map(CameraMonitor::users));
+        users
+    }
+
+    /// Se il rilevamento sbaglia, dal log si capisce quale programma c'entra.
+    fn report(&mut self, slot: usize, device: &str, users: BTreeSet<String>) {
+        if self.reported[slot] != users {
+            let names: Vec<&str> = users.iter().map(String::as_str).collect();
+            log!("{device} in uso da: {}", if names.is_empty() { "nessuno".into() } else { names.join(", ") });
+            self.reported[slot] = users;
+        }
     }
 
     fn microphones_blocked(&mut self) -> Result<bool> {
@@ -125,7 +161,7 @@ impl Blocker {
         }
         // Non tutte le app perdono una videocamera già accesa: meglio dirlo.
         let start = Instant::now();
-        while is_in_use("webcam") {
+        while !self.camera_users().is_empty() {
             if start.elapsed() > CAMERA_STOPS_WITHIN {
                 return Err("Attenzione: l'app sta ancora usando la videocamera. Spegnila dall'app.".into());
             }
@@ -141,7 +177,9 @@ impl Blocker {
     }
 }
 
-fn is_in_use(device: &str) -> bool {
+/// Chi risulta usare il dispositivo secondo il registro. Le versioni recenti di
+/// Windows 11 non lo aggiornano più, quindi da solo non basta.
+fn registry_users(device: &str) -> BTreeSet<String> {
     let store = format!(r"{STORE}\{device}");
     let classic = format!(r"{store}\NonPackaged");
     // Dopo uno spegnimento improvviso restano voci mai chiuse: si ignorano.
@@ -150,20 +188,131 @@ fn is_in_use(device: &str) -> bool {
         let now = (u64::from(now.dwHighDateTime) << 32) | u64::from(now.dwLowDateTime);
         now.saturating_sub(GetTickCount64() * 10_000)
     };
-    [store, classic].iter().any(|parent| {
-        registry::subkeys(parent).iter().any(|app| {
-            let app = format!(r"{parent}\{app}");
-            registry::qword(&app, "LastUsedTimeStop") == Some(0)
-                && registry::qword(&app, "LastUsedTimeStart").is_some_and(|start| start > boot)
-        })
-    })
+    let mut users = BTreeSet::new();
+    for parent in [store, classic] {
+        for app in registry::subkeys(&parent) {
+            let key = format!(r"{parent}\{app}");
+            if registry::qword(&key, "LastUsedTimeStop") == Some(0)
+                && registry::qword(&key, "LastUsedTimeStart").is_some_and(|start| start > boot)
+            {
+                users.insert(app.rsplit('#').next().unwrap_or(&app).to_owned());
+            }
+        }
+    }
+    users
+}
+
+/// I programmi che stanno registrando da un microfono qualsiasi.
+fn microphone_users() -> Result<BTreeSet<String>> {
+    let mut users = registry_users("microphone");
+    unsafe {
+        let list = capture_devices()?;
+        for i in 0..list.GetCount()? {
+            // Un dispositivo scollegato proprio adesso non deve nascondere gli altri.
+            let _ = list.Item(i).and_then(|device| {
+                let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
+                let sessions = manager.GetSessionEnumerator()?;
+                for i in 0..sessions.GetCount()? {
+                    let session = sessions.GetSession(i)?;
+                    if session.GetState()? == AudioSessionStateActive {
+                        // Con più processi insieme l'identificativo è comunque valido.
+                        let pid = session.cast::<IAudioSessionControl2>()?.GetProcessId().unwrap_or_default();
+                        users.extend(process_name(pid));
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
+    Ok(users)
+}
+
+type CameraUsers = Arc<Mutex<HashMap<String, Vec<u32>>>>;
+
+/// Avvisa quando un programma accende o spegne una videocamera.
+struct CameraMonitor {
+    /// Processi che stanno ricevendo immagini, per videocamera.
+    streaming: CameraUsers,
+    monitor: IMFSensorActivityMonitor,
+}
+
+impl CameraMonitor {
+    fn start() -> Result<Self> {
+        type Startup = unsafe extern "system" fn(u32, u32) -> HRESULT;
+        type Create = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT;
+        let streaming = CameraUsers::default();
+        let callback: IMFSensorActivitiesReportCallback = CameraCallback(streaming.clone()).into();
+        unsafe {
+            // Caricate solo qui: le edizioni N di Windows possono non averle, e
+            // il programma deve partire lo stesso.
+            let startup: Startup = std::mem::transmute(function(w!("mfplat.dll"), s!("MFStartup"))?);
+            startup(MF_VERSION, MFSTARTUP_LITE).ok()?;
+            let create: Create = std::mem::transmute(function(w!("mfsensorgroup.dll"), s!("MFCreateSensorActivityMonitor"))?);
+            let mut monitor = std::ptr::null_mut();
+            create(callback.as_raw(), &mut monitor).ok()?;
+            let monitor = IMFSensorActivityMonitor::from_raw(monitor);
+            monitor.Start()?;
+            Ok(Self { streaming, monitor })
+        }
+    }
+
+    fn users(&self) -> Vec<String> {
+        // Chi è terminato senza avvisare non conta più.
+        self.streaming.lock().unwrap().values().flatten().filter_map(|pid| process_name(*pid)).collect()
+    }
+}
+
+impl Drop for CameraMonitor {
+    fn drop(&mut self) {
+        let _ = unsafe { self.monitor.Stop() };
+    }
+}
+
+unsafe fn function(library: PCWSTR, name: PCSTR) -> Result<unsafe extern "system" fn() -> isize> {
+    unsafe {
+        let library = LoadLibraryExW(library, None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
+        GetProcAddress(library, name).ok_or_else(Error::from_thread)
+    }
+}
+
+#[implement(IMFSensorActivitiesReportCallback)]
+struct CameraCallback(CameraUsers);
+
+impl IMFSensorActivitiesReportCallback_Impl for CameraCallback_Impl {
+    fn OnActivitiesReport(&self, report: Ref<IMFSensorActivitiesReport>) -> Result<()> {
+        let report = report.ok()?;
+        unsafe {
+            for i in 0..report.GetCount()? {
+                let camera = report.GetActivityReport(i)?;
+                let mut link = [0u16; 1024];
+                let mut length = 0;
+                camera.GetSymbolicLink(&mut link, &mut length)?;
+                let mut streaming = Vec::new();
+                for i in 0..camera.GetProcessCount()? {
+                    let process = camera.GetProcessActivity(i)?;
+                    if process.GetStreamingState()?.as_bool() {
+                        streaming.push(process.GetProcessId()?);
+                    }
+                }
+                let link = String::from_utf16_lossy(&link[..(length as usize).min(link.len())]);
+                self.0.lock().unwrap().insert(link, streaming);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn capture_devices() -> Result<IMMDeviceCollection> {
+    unsafe {
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        devices.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)
+    }
 }
 
 /// I microfoni attivi, con il loro identificativo.
 fn microphones() -> Result<Vec<(String, IAudioEndpointVolume)>> {
     unsafe {
-        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let list = devices.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
+        let list = capture_devices()?;
         (0..list.GetCount()?)
             .map(|i| {
                 let device = list.Item(i)?;

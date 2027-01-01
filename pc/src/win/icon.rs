@@ -67,11 +67,11 @@ pub fn from_window(hwnd: HWND) -> Option<Vec<u8>> {
     }
 }
 
-struct Image {
-    width: u32,
-    height: u32,
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
     /// RGBA, dall'alto in basso.
-    pixels: Vec<u8>,
+    pub pixels: Vec<u8>,
 }
 
 unsafe fn read_bitmap(bitmap: HBITMAP) -> Option<Image> {
@@ -140,7 +140,7 @@ fn unpremultiply(pixels: &mut [u8]) {
     }
 }
 
-fn encode(image: &Image) -> Option<Vec<u8>> {
+pub fn encode(image: &Image) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut encoder = png::Encoder::new(&mut out, image.width, image.height);
     encoder.set_color(png::ColorType::Rgba);

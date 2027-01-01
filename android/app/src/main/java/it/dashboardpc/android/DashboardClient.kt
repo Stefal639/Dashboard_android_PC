@@ -11,6 +11,9 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 
@@ -37,10 +40,20 @@ data class DashboardState(
     val cover: ByteArray? = null,
     val volume: VolumeInfo? = null,
     val capture: Capture = Capture(),
+    val calendar: CalendarInfo? = null,
+    val clock: PcClock = PcClock(),
+    val accent: String? = null,
+    /** Immagine già sfumata dello sfondo del desktop. */
+    val wallpaper: ByteArray? = null,
     val locked: Boolean = false,
     val away: Boolean = false,
     val notice: Notice? = null,
 )
+
+/** L'ora del PC: il telefono non è in rete e la sua può essere sbagliata. */
+data class PcClock(val aheadMs: Long = 0, val zone: ZoneId = ZoneId.systemDefault()) {
+    fun now(): ZonedDateTime = Instant.now().plusMillis(aheadMs).atZone(zone)
+}
 
 /** Ogni avviso è un oggetto distinto, così lo stesso testo può ricomparire. */
 class Notice(val text: String, val isError: Boolean = true)
@@ -137,7 +150,14 @@ class DashboardClient(
                 // "Incompatibile" resta visibile: il PC chiude subito dopo averlo detto.
                 // Durante l'abbinamento si evita di far sparire il tastierino.
                 val phase = if (it.phase == Phase.Ready) Phase.Connecting else it.phase
-                DashboardState(phase = phase)
+                // Orologio e aspetto servono anche mentre il PC è spento.
+                DashboardState(
+                    phase = phase,
+                    calendar = it.calendar,
+                    clock = it.clock,
+                    accent = it.accent,
+                    wallpaper = it.wallpaper,
+                )
             }
         }
         return answered
@@ -161,6 +181,16 @@ class DashboardClient(
                 is ServerMessage.Media -> it.copy(track = message.track)
                 is ServerMessage.Cover ->
                     it.copy(cover = message.image?.let(Base64.getDecoder()::decode))
+                is ServerMessage.Calendar -> it.copy(
+                    calendar = message.calendar,
+                    clock = PcClock(
+                        message.now - System.currentTimeMillis(),
+                        runCatching { ZoneId.of(message.zone) }.getOrDefault(ZoneId.systemDefault()),
+                    ),
+                )
+                is ServerMessage.Theme -> it.copy(accent = message.accent)
+                is ServerMessage.Wallpaper ->
+                    it.copy(wallpaper = message.image?.let(Base64.getDecoder()::decode))
                 is ServerMessage.CaptureChanged -> it.copy(capture = message.capture)
                 is ServerMessage.Volume -> it.copy(volume = message.volume)
                 is ServerMessage.Ready -> it.copy(phase = Phase.Ready, pcName = message.pcName)

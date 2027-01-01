@@ -1,16 +1,18 @@
 package it.dashboardpc.android
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -31,10 +33,9 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -47,6 +48,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -57,6 +59,7 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -66,15 +69,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
-private val Background = Color(0xFF0E1116)
-internal val Tile = Color(0xFF1B2029)
-internal val TileActive = Color(0xFF17365A)
-internal val Accent = Color(0xFF4DA3FF)
-internal val Danger = Color(0xFFB3403A)
-private val NoticeInfo = Color(0xFF24527F)
-internal val TextPrimary = Color(0xFFF1F4F8)
-internal val TextSecondary = Color(0xFF9AA5B4)
-internal val TileShape = RoundedCornerShape(16.dp)
 
 private const val DIM_AFTER_DISCONNECT_MS = 60_000L
 private const val AWAKE_AFTER_TOUCH_MS = 30_000L
@@ -88,11 +82,11 @@ fun DashboardApp(
     open: (favorite: FavoriteInfo, newWindow: Boolean) -> Unit,
     clearNotice: (Notice) -> Unit,
     setDimmed: (Boolean) -> Unit,
-    events: List<CalendarEvent>? = emptyList(),
-    askCalendar: () -> Unit = {},
 ) {
-    MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Background)) {
+    val accent = remember(state.accent) { parseAccent(state.accent) }
+    CompositionLocalProvider(LocalAccent provides accent) {
         Box(Modifier.fillMaxSize().background(Background)) {
+            Wallpaper(state.wallpaper)
             Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout).padding(12.dp)) {
                 when (val phase = state.phase) {
                     Phase.Connecting -> Message(
@@ -119,15 +113,34 @@ fun DashboardApp(
                         notice.text,
                         Modifier
                             .align(Alignment.BottomCenter)
-                            .clip(TileShape)
-                            .background(if (notice.isError) Danger else NoticeInfo)
+                            .pill(if (notice.isError) Danger else TileActive)
                             .padding(horizontal = 20.dp, vertical = 12.dp),
                         color = TextPrimary,
                         fontSize = 16.sp,
                     )
                 }
             }
-            IdleScreen(state, setDimmed) { ClockScreen(events, askCalendar) }
+            IdleScreen(state, setDimmed) { ClockScreen(state.calendar, state.clock) }
+        }
+    }
+}
+
+/** Lo sfondo del desktop, così spento da non disturbare la lettura. */
+@Composable
+private fun Wallpaper(png: ByteArray?) {
+    Crossfade(png, animationSpec = tween(1_500), label = "sfondo") { current ->
+        val image = remember(current) {
+            current?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap()
+        }
+        if (image != null) {
+            Image(
+                image,
+                contentDescription = null,
+                Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                alpha = 0.22f,
+                filterQuality = FilterQuality.High,
+            )
         }
     }
 }
@@ -197,10 +210,7 @@ private fun ReadyScreen(
     }
     LockSwipe(lock = { send(ClientMessage.Lock) }) {
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            // Senza nulla da comandare la colonna occuperebbe solo spazio.
-            if (state.track != null || state.volume != null || state.capture != Capture()) {
-                MediaColumn(state, send)
-            }
+            MediaColumn(state, send)
             Box(Modifier.weight(1f)) {
                 val panel = state.panel
                 if (panel != null) PanelScreen(state, panel, send, open) else AppsScreen(state, send, open)
@@ -220,7 +230,7 @@ private fun AppsScreen(
     Column(Modifier.fillMaxSize()) {
         if (state.favorites.isNotEmpty()) {
             SectionTitle("PREFERITE")
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyRow(Modifier.pill(shape = TileShape), contentPadding = PaddingValues(5.dp)) {
                 items(state.favorites, key = { it.id }) { favorite ->
                     FavoriteTile(
                         favorite = favorite,
@@ -241,6 +251,9 @@ private fun AppsScreen(
     }
 }
 
+/** Concentrica al riquadro che la contiene. */
+private val InnerShape = RoundedCornerShape(23.dp)
+
 /** Le funzioni del programma attivo al centro; il resto si riduce ai bordi. */
 @Composable
 private fun PanelScreen(
@@ -252,7 +265,7 @@ private fun PanelScreen(
     val haptics = LocalHapticFeedback.current
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (state.favorites.isNotEmpty()) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyRow(Modifier.pill(), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp)) {
                 items(state.favorites, key = { it.id }) { favorite ->
                     FavoriteTile(
                         favorite = favorite,
@@ -296,8 +309,7 @@ private fun ViewColumn(views: List<PanelButton>, send: (ClientMessage) -> Unit) 
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .clip(TileShape)
-                    .background(Tile)
+                    .pill(shape = TileShape)
                     .clickable {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         send(ClientMessage.Press(view.id))
@@ -318,8 +330,7 @@ private fun FunctionTile(button: PanelButton, onClick: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .height(78.dp)
-            .clip(TileShape)
-            .background(Tile)
+            .pill(shape = TileShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -365,13 +376,12 @@ private fun WindowStrip(state: DashboardState, send: (ClientMessage) -> Unit) {
                     Modifier
                         .height(48.dp)
                         .widthIn(max = 190.dp)
-                        .clip(TileShape)
-                        .background(if (window.active) TileActive else Tile)
+                        .pill(if (window.active) TileActive else Tile)
                         .combinedClickable(
                             onClick = { menu.window = null; send(ClientMessage.Activate(window.id)) },
                             onLongClick = { menu.window = window.id },
                         )
-                        .padding(horizontal = 12.dp)
+                        .padding(start = 12.dp, end = 16.dp)
                         .alpha(if (window.minimized) 0.55f else 1f),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -450,10 +460,10 @@ private fun FavoriteTile(
     val haptics = LocalHapticFeedback.current
     Column(
         Modifier
-            .width(if (compact) 64.dp else 96.dp)
-            .height(if (compact) 60.dp else 92.dp)
-            .clip(TileShape)
-            .background(if (favorite.active) TileActive else Tile)
+            .width(if (compact) 62.dp else 96.dp)
+            .height(if (compact) 54.dp else 86.dp)
+            .clip(if (compact) PillShape else InnerShape)
+            .background(if (favorite.active) TileActive else Color.Transparent)
             .combinedClickable(
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -463,7 +473,7 @@ private fun FavoriteTile(
                 onLongClickLabel = "Nuova finestra",
                 onLongClick = onLongClick,
             )
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -510,17 +520,17 @@ private fun AppIcon(png: ByteArray?, name: String, size: Dp) {
 private fun WindowGrid(state: DashboardState, send: (ClientMessage) -> Unit) {
     val menu = rememberWindowMenu()
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 148.dp),
+        columns = GridCells.Adaptive(minSize = 196.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         items(state.windows, key = { it.id }) { window ->
             if (menu.window == window.id) {
-                Column(
+                Row(
                     Modifier.fillMaxWidth().height(TileHeight),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    WindowActions(window, menu, send, Modifier.weight(1f).fillMaxWidth())
+                    WindowActions(window, menu, send, Modifier.weight(1f).fillMaxHeight())
                 }
             } else {
                 WindowTile(
@@ -534,7 +544,7 @@ private fun WindowGrid(state: DashboardState, send: (ClientMessage) -> Unit) {
     }
 }
 
-private val TileHeight = 116.dp
+private val TileHeight = 66.dp
 
 @Composable
 private fun WindowTile(
@@ -544,13 +554,11 @@ private fun WindowTile(
     onLongClick: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
-    Column(
+    Row(
         Modifier
             .fillMaxWidth()
             .height(TileHeight)
-            .clip(TileShape)
-            .background(if (window.active) TileActive else Tile)
-            .then(if (window.active) Modifier.border(2.dp, Accent, TileShape) else Modifier)
+            .pill(if (window.active) TileActive else Tile)
             .combinedClickable(
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -558,17 +566,18 @@ private fun WindowTile(
                 },
                 onLongClick = onLongClick,
             )
-            .padding(horizontal = 10.dp, vertical = 10.dp)
+            .padding(start = 14.dp, end = 20.dp)
             .alpha(if (window.minimized) 0.55f else 1f),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        AppIcon(png, window.app.ifEmpty { window.title }, 48.dp)
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        AppIcon(png, window.app.ifEmpty { window.title }, 40.dp)
+        Column {
             Text(
                 window.title,
                 color = TextPrimary,
-                fontSize = 14.sp,
+                fontSize = 15.sp,
+                lineHeight = 19.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -576,7 +585,8 @@ private fun WindowTile(
             Text(
                 window.app,
                 color = TextSecondary,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
+                lineHeight = 16.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -592,10 +602,10 @@ private fun ActionButton(
     onClick: () -> Unit,
 ) {
     Box(
-        modifier.clip(TileShape).background(color).clickable(onClick = onClick),
+        modifier.pill(color).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
     }
 }
 

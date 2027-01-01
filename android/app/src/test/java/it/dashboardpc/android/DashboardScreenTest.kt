@@ -5,6 +5,8 @@ import android.graphics.Canvas
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -19,6 +21,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,6 +30,7 @@ import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.Instant
+import java.time.ZoneId
 
 /** Oltre a verificare i tocchi, salva gli screenshot in `build/screenshots`. */
 @RunWith(RobolectricTestRunner::class)
@@ -38,12 +42,9 @@ class DashboardScreenTest {
     private val sent = mutableListOf<ClientMessage>()
     private val opened = mutableListOf<Pair<String, Boolean>>()
     private var dimmed = false
-    private var asked = false
 
-    private fun show(state: DashboardState, events: List<CalendarEvent>? = emptyList()) =
-        compose.setContent {
-            DashboardApp(state, sent::add, { f, new -> opened += f.id to new }, {}, { dimmed = it }, events) { asked = true }
-        }
+    private fun show(state: DashboardState) =
+        compose.setContent { DashboardApp(state, sent::add, { f, new -> opened += f.id to new }, {}, { dimmed = it }) }
 
     private fun screenshot(name: String) {
         val file = File("build/screenshots/$name.png").apply { parentFile!!.mkdirs() }
@@ -57,6 +58,8 @@ class DashboardScreenTest {
     private val ready = DashboardState(
         phase = Phase.Ready,
         pcName = "UFFICIO",
+        accent = "#D98C5A",
+        wallpaper = wallpaper(),
         favorites = listOf(
             FavoriteInfo("inv", "Autodesk Inventor", null, open = true, active = true),
             FavoriteInfo("xls", "Excel", null, open = true, active = false),
@@ -136,6 +139,29 @@ class DashboardScreenTest {
         volume = VolumeInfo(40, muted = false),
     )
 
+    @Test
+    fun showsTheDesktop() {
+        show(ready)
+        compose.onNodeWithContentDescription("Mostra desktop").performClick()
+        assertEquals(listOf<ClientMessage>(ClientMessage.ShowDesktop), sent)
+    }
+
+    @Test
+    fun darkAccentsAreLightened() {
+        assertEquals(Color(0xFFD98C5A), parseAccent("#D98C5A"))
+        listOf("#000000", "#1A0A3C").forEach { assertTrue(it, parseAccent(it).luminance() >= 0.3f) }
+        assertEquals(parseAccent(null), parseAccent("boh"))
+    }
+
+    /** Un paesaggio chiaro: il caso più difficile per la leggibilità. */
+    private fun wallpaper(): ByteArray {
+        val bitmap = Bitmap.createBitmap(96, 54, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 54) for (x in 0 until 96) {
+            bitmap.setPixel(x, y, android.graphics.Color.rgb(255 - y * 3, 200 - x, 120 + x))
+        }
+        return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+    }
+
     private fun cover(): ByteArray {
         val bitmap = Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(0xFF7A4E8A.toInt())
@@ -210,23 +236,24 @@ class DashboardScreenTest {
     fun clockShowsEventsWhenIdle() {
         val now = Instant.now()
         fun event(title: String, minutes: Long, place: String = "") =
-            CalendarEvent(title, now.plusSeconds(minutes * 60), now.plusSeconds(minutes * 60 + 3600), false, place)
+            now.toEpochMilli().plus(minutes * 60_000).let { CalendarEvent(title, place, it, it + 3_600_000, false) }
         val events = listOf(
             event("Riunione commessa 214", 12, "Sala riunioni"),
             event("Chiamata fornitore", 26 * 60),
             event("Consegna disegni", 50 * 60),
         )
-        show(ready.copy(locked = true, away = true), events)
+        show(ready.copy(locked = true, away = true, calendar = CalendarInfo(true, events)))
         compose.waitForIdle()
         screenshot("orologio")
         compose.onNodeWithText("Riunione commessa 214").assertExists()
     }
 
     @Test
-    fun clockAsksForCalendarAccess() {
-        show(ready.copy(away = true), events = null)
-        compose.onNodeWithText("Mostra gli impegni di Google Calendar").performClick()
-        assertEquals(true, asked)
+    fun clockFollowsThePcAndExplainsCalendars() {
+        val wrong = PcClock(aheadMs = 0, ZoneId.of("Asia/Tokyo"))
+        show(ready.copy(away = true, clock = wrong, calendar = CalendarInfo(false, emptyList())))
+        compose.onNodeWithText("Calendari", substring = true).assertExists()
+        compose.onNodeWithText(TIME.format(wrong.now())).assertExists()
     }
 
     @Test

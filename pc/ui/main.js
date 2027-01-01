@@ -1,6 +1,6 @@
 "use strict";
 
-const TABS = ["apps", "functions", "options"];
+const TABS = ["apps", "functions", "calendars", "options"];
 
 function openTab(name) {
   for (const tab of TABS) {
@@ -8,6 +8,7 @@ function openTab(name) {
     $(`tab-${tab}`).tabIndex = tab === name ? 0 : -1;
     $(`page-${tab}`).hidden = tab !== name;
   }
+  if (name === "calendars") refreshCalendars().catch(showError);
   if (name === "functions" && !commands && profile()?.exe === INVENTOR) loadCommands();
 }
 
@@ -39,6 +40,7 @@ confirmTwice($("forget"), "Conferma", () =>
 
 async function refresh() {
   const state = await invoke("get_state");
+  if (!$("page-calendars").hidden) await refreshCalendars();
   const status = $("status");
   const code = state.code && `Codice di abbinamento: ${state.code.slice(0, 3)} ${state.code.slice(3)}`;
   const text = code || state.status;

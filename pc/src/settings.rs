@@ -25,6 +25,15 @@ struct Data {
     /// Chiavi del registro con cui abbiamo bloccato la videocamera.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     blocked_camera_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    calendars: Vec<CalendarSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CalendarSource {
+    pub name: String,
+    /// Chi la conosce può leggere il calendario: non va mai mostrata né annotata.
+    pub url: String,
 }
 
 /// App scelta dall'utente per la dashboard.
@@ -129,6 +138,14 @@ impl Settings {
 
     pub fn set_blocked_camera_keys(&self, keys: Vec<String>) -> Result<()> {
         self.update(|data| data.blocked_camera_keys = keys)
+    }
+
+    pub fn calendars(&self) -> Vec<CalendarSource> {
+        self.data.lock().unwrap().calendars.clone()
+    }
+
+    pub fn set_calendars(&self, calendars: Vec<CalendarSource>) -> Result<()> {
+        self.update(|data| data.calendars = calendars)
     }
 
     /// La cartella dei dati del programma.

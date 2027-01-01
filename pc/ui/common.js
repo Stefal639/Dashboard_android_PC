@@ -19,7 +19,7 @@ function button(text, description, onClick) {
   const node = element("button", "", text);
   node.type = "button";
   node.setAttribute("aria-label", description);
-  node.addEventListener("click", onClick);
+  if (onClick) node.addEventListener("click", onClick);
   return node;
 }
 

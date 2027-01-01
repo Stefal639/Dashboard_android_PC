@@ -1,6 +1,7 @@
 //! Server WebSocket a cui si collega il telefono.
 
 use crate::desktop::{Action, Desktop, MediaCommand, Snapshot};
+use crate::calendar::{self, Calendars};
 use crate::log;
 use crate::pairing::{Outcome, Pairing};
 use crate::protocol::{ClientMessage, MediaAction, ServerMessage, VERSION};
@@ -40,6 +41,7 @@ pub struct Server<D> {
     pub revoked: watch::Sender<()>,
     /// Dati per il collegamento Wi-Fi, se attivo.
     pub wifi: watch::Sender<Option<WifiInfo>>,
+    pub calendars: Arc<Calendars>,
 }
 
 pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -159,6 +161,8 @@ impl<D: Desktop> Server<D> {
         updates.mark_changed();
         let mut wifi = self.wifi.subscribe();
         wifi.mark_changed();
+        let mut calendars = self.calendars.info();
+        calendars.mark_changed();
         let mut last: Option<Arc<Snapshot>> = None;
         let mut sent_icons = HashSet::new();
         let mut ping = interval(PING_EVERY);
@@ -180,6 +184,12 @@ impl<D: Desktop> Server<D> {
                     if disabled && !local {
                         return Ok(()); // Wi-Fi appena disattivato.
                     }
+                }
+                changed = calendars.changed() => {
+                    changed?;
+                    let calendar = calendars.borrow_and_update().clone();
+                    let now = calendar::now().timestamp_millis();
+                    send(ws, &ServerMessage::Calendar { now, zone: calendar::zone().name().into(), calendar }).await?;
                 }
                 message = ws.next() => {
                     let Some(message) = message else { return Ok(()) };
@@ -210,6 +220,15 @@ impl<D: Desktop> Server<D> {
         if old.is_none_or(|o| (o.locked, o.away) != (new.locked, new.away)) {
             send(ws, &ServerMessage::Status { locked: new.locked, away: new.away }).await?;
         }
+        // All'inizio il telefono non ha nulla di tutto questo: si invia solo se c'è.
+        let empty = Snapshot::default();
+        let before = old.unwrap_or(&empty);
+        if before.accent != new.accent {
+            send(ws, &ServerMessage::Theme { accent: new.accent.clone() }).await?;
+        }
+        if before.wallpaper != new.wallpaper {
+            send(ws, &ServerMessage::Wallpaper { image: new.wallpaper.as_deref().map(str::to_owned) }).await?;
+        }
         // Le icone precedono gli elenchi, così il telefono le ha già pronte.
         let favorites = new.favorites.iter().filter_map(|f| f.icon.as_ref());
         for id in favorites.chain(new.windows.iter().filter_map(|w| w.icon.as_ref())) {
@@ -226,9 +245,6 @@ impl<D: Desktop> Server<D> {
         if old.is_none_or(|o| o.windows != new.windows) {
             send(ws, &ServerMessage::Windows { items: new.windows.clone() }).await?;
         }
-        // All'inizio il telefono non ha alcun brano: si invia solo se c'è.
-        let empty = Snapshot::default();
-        let before = old.unwrap_or(&empty);
         if before.cover != new.cover {
             send(ws, &ServerMessage::Cover { image: new.cover.as_deref().map(str::to_owned) }).await?;
         }
@@ -288,6 +304,7 @@ impl<D: Desktop> Server<D> {
                 ClientMessage::BlockMicrophone { .. } | ClientMessage::BlockCamera { .. } => {
                     Err("La riunione è già terminata".into())
                 }
+                ClientMessage::ShowDesktop => self.desktop.show_desktop(),
                 ClientMessage::Lock => self.desktop.lock(),
                 ClientMessage::Hello { .. } | ClientMessage::Pair { .. } => Ok(()),
             })

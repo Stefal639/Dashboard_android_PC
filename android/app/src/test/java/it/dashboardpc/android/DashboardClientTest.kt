@@ -79,6 +79,7 @@ class DashboardClientTest {
         val pc = FakePc { text ->
             if ("hello" in text) {
                 send("""{"type":"ready","pc_name":"PC"}""")
+                send("""{"type":"calendar","now":${System.currentTimeMillis() + 7_200_000},"zone":"Asia/Tokyo","calendar":{"configured":true,"events":[{"title":"Fiera","location":"","start":1,"end":2,"all_day":true}]}}""")
                 send("""{"type":"icon","id":"i","png":"AQI="}""")
                 send("""{"type":"favorites","items":[{"id":"X","name":"Excel","icon":null,"open":false,"active":false}]}""")
                 send("""{"type":"windows","items":[{"id":5,"title":"T","app":"A","icon":"i","active":true,"minimized":false,"futuro":1}]}""")
@@ -93,7 +94,10 @@ class DashboardClientTest {
         assertEquals(WindowInfo(5, "T", "A", "i", active = true, minimized = false), state.windows.single())
         assertEquals(listOf<Byte>(1, 2), state.icons.getValue("i").toList())
 
-        assertEquals("""{"type":"hello","version":5,"device":"Tel","token":"t"}""", pc.received.poll(5, TimeUnit.SECONDS))
+        assertEquals("""{"type":"hello","version":6,"device":"Tel","token":"t"}""", pc.received.poll(5, TimeUnit.SECONDS))
+        assertEquals("Fiera", state.calendar!!.events.single().title)
+        assertEquals("Asia/Tokyo", state.clock.zone.id)
+        assertEquals(7_200_000.0, state.clock.aheadMs.toDouble(), 5_000.0)
         client.send(ClientMessage.Activate(5))
         assertEquals("""{"type":"activate","id":5}""", pc.received.poll(5, TimeUnit.SECONDS))
 

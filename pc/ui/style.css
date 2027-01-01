@@ -71,10 +71,16 @@ svg { display: block; width: 100%; height: 100%; fill: none; stroke: currentColo
 .option small { white-space: normal; font-size: 13px; margin-top: 2px; }
 .option b { font-weight: 600; }
 input[type="checkbox"] { width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--accent); flex: none; }
-#key-form { display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }
-#key-form label { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+#key-form, #calendar-form { display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }
+#key-form label, #calendar-form label { display: flex; flex-direction: column; gap: 4px; width: 100%; }
 dialog { width: 420px; max-height: 80vh; padding: 20px; border-radius: 10px; }
 dialog[open] { display: flex; flex-direction: column; gap: 12px; }
 dialog::backdrop { background: rgb(0 0 0 / .5); }
 #icons { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 6px; overflow-y: auto; }
 #icons button.icon { width: 44px; height: 44px; padding: 9px; }
+#page-calendars li .name small { white-space: normal; font-size: 13px; }
+.problem { color: var(--danger); }
+.steps { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+.steps li { display: list-item; padding: 0; }
+.steps li:hover { background: none; }
+.steps b { font-weight: 600; }

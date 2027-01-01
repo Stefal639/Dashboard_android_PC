@@ -3,7 +3,7 @@
 use super::start_menu;
 use std::ffi::c_void;
 use std::path::Path;
-use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, HWND};
+use windows::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, ERROR_SUCCESS, HANDLE, HWND};
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
@@ -86,6 +86,21 @@ unsafe fn exe_path(process: HANDLE) -> Option<String> {
     let mut len = buffer.len() as u32;
     unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut len) }.ok()?;
     Some(String::from_utf16_lossy(&buffer[..len as usize]))
+}
+
+/// Il nome del programma, per il registro. `None` se il processo è terminato.
+pub fn process_name(pid: u32) -> Option<String> {
+    unsafe {
+        let process = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(process) => process,
+            Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => return None,
+            Err(_) => return Some(format!("processo {pid}")), // Protetto, ma esiste.
+        };
+        let exe = exe_path(process);
+        let _ = CloseHandle(process);
+        let exe = exe?;
+        Some(Path::new(&exe).file_name()?.to_string_lossy().into_owned())
+    }
 }
 
 /// Il nome leggibile scritto nell'eseguibile, per esempio "Google Chrome".

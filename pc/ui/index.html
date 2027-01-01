@@ -7,6 +7,7 @@
   <script src="common.js" defer></script>
   <script src="apps.js" defer></script>
   <script src="functions.js" defer></script>
+  <script src="calendars.js" defer></script>
   <script src="main.js" defer></script>
 </head>
 <body>
@@ -14,6 +15,7 @@
     <nav role="tablist" aria-label="Sezioni">
       <button role="tab" id="tab-apps" aria-controls="page-apps" aria-selected="true">App preferite</button>
       <button role="tab" id="tab-functions" aria-controls="page-functions" aria-selected="false">Funzioni</button>
+      <button role="tab" id="tab-calendars" aria-controls="page-calendars" aria-selected="false">Calendari</button>
       <button role="tab" id="tab-options" aria-controls="page-options" aria-selected="false">Opzioni</button>
     </nav>
     <p id="status" role="status"></p>
@@ -63,6 +65,30 @@
         <label>Scorciatoia <input id="key-keys" required readonly placeholder="Clicca qui e premi i tasti"></label>
         <button type="submit">Aggiungi pulsante</button>
       </form>
+    </section>
+  </main>
+
+  <main id="page-calendars" role="tabpanel" aria-labelledby="tab-calendars" hidden>
+    <section aria-labelledby="calendars-title">
+      <h2 id="calendars-title">Calendari Google sul telefono</h2>
+      <p class="hint">I prossimi impegni compaiono accanto all'orologio quando non usi il PC.</p>
+      <ul id="calendars" class="list"></ul>
+      <p id="no-calendars" class="empty">Nessun calendario. Aggiungine uno dal riquadro accanto.</p>
+    </section>
+    <section aria-labelledby="add-calendar-title">
+      <h2 id="add-calendar-title">Aggiungi un calendario</h2>
+      <ol class="steps">
+        <li>Dal browser apri <b>calendar.google.com</b>.</li>
+        <li>A sinistra, accanto al calendario, scegli ⋮ e poi <b>Impostazioni e condivisione</b>.</li>
+        <li>In fondo, in <b>Integra calendario</b>, copia l'<b>Indirizzo segreto in formato iCal</b>.</li>
+        <li>Incollalo qui sotto.</li>
+      </ol>
+      <form id="calendar-form">
+        <label>Indirizzo segreto <input id="calendar-address" type="password" required autocomplete="off" spellcheck="false"></label>
+        <button type="submit">Aggiungi calendario</button>
+      </form>
+      <p class="hint">Il calendario resta privato. L'indirizzo è come una password: rimane solo su questo PC.
+        Ripeti i passaggi per ogni calendario che vuoi vedere.</p>
     </section>
   </main>
 

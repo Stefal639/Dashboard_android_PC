@@ -4,7 +4,7 @@
 use crate::wifi::WifiInfo;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -53,6 +53,8 @@ pub enum ClientMessage {
     BlockCamera {
         blocked: bool,
     },
+    /// Riduce a icona tutte le finestre, o le riporta, come Win+D.
+    ShowDesktop,
     /// Blocca il PC, come Win+L.
     Lock,
 }
@@ -82,6 +84,13 @@ pub enum ServerMessage {
     Volume { volume: Option<VolumeInfo> },
     /// Microfono e videocamera, se qualche app li sta usando.
     Capture { capture: Capture },
+    /// Impegni dei prossimi giorni. Il telefono non è in rete, quindi prende da qui
+    /// anche l'ora esatta (millisecondi dal 1970) e il fuso.
+    Calendar { now: i64, zone: String, calendar: CalendarInfo },
+    /// Il colore principale di Windows, come `#D98C5A`.
+    Theme { accent: Option<String> },
+    /// Sfondo del desktop, già sfumato: PNG in base64.
+    Wallpaper { image: Option<String> },
     Status { locked: bool, away: bool },
     Error { message: String },
 }
@@ -161,4 +170,21 @@ pub struct CaptureState {
     /// Un'app lo sta usando in questo momento.
     pub in_use: bool,
     pub blocked: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+pub struct CalendarInfo {
+    /// Falso se sul PC non è stato aggiunto alcun calendario.
+    pub configured: bool,
+    pub events: Vec<CalendarEvent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct CalendarEvent {
+    pub title: String,
+    pub location: String,
+    /// Millisecondi dal 1970.
+    pub start: i64,
+    pub end: i64,
+    pub all_day: bool,
 }

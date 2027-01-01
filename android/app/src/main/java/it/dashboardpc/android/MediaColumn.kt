@@ -28,7 +28,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -58,6 +57,7 @@ private const val MICROPHONE = "M12 4a3 3 0 0 1 3 3v4a3 3 0 0 1-6 0V7a3 3 0 0 1 
 private const val MICROPHONE_OFF = "$MICROPHONE M4 4l16 16"
 private const val CAMERA = "M3 7h12v10H3zM15 11l6-3v8l-6-3"
 private const val CAMERA_OFF = "$CAMERA M4 4l16 16"
+private const val DESKTOP = "M3 5h18v11H3zM9 20h6M12 16v4M9.5 9.5l2.5 2.5 2.5-2.5"
 private const val NOTE =
     "M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0M19 16a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0"
 
@@ -73,11 +73,14 @@ private val Live = Color(0xFF1F6B45)
 private val Warning = Color(0xFFB36B00)
 private val Gap = Arrangement.spacedBy(8.dp)
 
-/** Riunione in corso, brano in riproduzione e volume, sempre a portata di pollice. */
+/** Desktop, riunione in corso, brano in riproduzione e volume, sempre a portata di pollice. */
 @Composable
 internal fun MediaColumn(state: DashboardState, send: (ClientMessage) -> Unit) {
     var showSlider by remember { mutableStateOf(false) }
     Column(Modifier.width(96.dp).fillMaxHeight(), verticalArrangement = Gap) {
+        IconButton(DESKTOP, "Mostra desktop", Modifier.fillMaxWidth().height(44.dp)) {
+            send(ClientMessage.ShowDesktop)
+        }
         if (state.capture != Capture()) CaptureButtons(state.capture, send)
         Box(Modifier.weight(1f)) {
             if (showSlider && state.volume != null) {
@@ -124,16 +127,15 @@ private fun CaptureButton(
     val haptics = LocalHapticFeedback.current
     Box(
         modifier
-            .height(52.dp)
-            .clip(TileShape)
-            .background(color)
+            .height(44.dp)
+            .pill(color)
             .clickable {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 onClick()
             }
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
-    ) { VectorIcon(icon, 28.dp, TextPrimary) }
+    ) { VectorIcon(icon, 26.dp, TextPrimary) }
 }
 
 @Composable
@@ -158,13 +160,13 @@ private fun Player(
             IconButton(
                 if (track.playing) PAUSE else PLAY,
                 if (track.playing) "Pausa" else "Riproduci",
-                Modifier.fillMaxWidth().height(54.dp),
+                Modifier.fillMaxWidth().height(46.dp),
             ) { send(ClientMessage.Media(MediaAction.Toggle)) }
             Row(horizontalArrangement = Gap) {
-                IconButton(PREVIOUS, "Precedente", Modifier.weight(1f).height(48.dp), track.canPrevious) {
+                IconButton(PREVIOUS, "Precedente", Modifier.weight(1f).height(44.dp), track.canPrevious) {
                     send(ClientMessage.Media(MediaAction.Previous))
                 }
-                IconButton(NEXT, "Successivo", Modifier.weight(1f).height(48.dp), track.canNext) {
+                IconButton(NEXT, "Successivo", Modifier.weight(1f).height(44.dp), track.canNext) {
                     send(ClientMessage.Media(MediaAction.Next))
                 }
             }
@@ -173,7 +175,7 @@ private fun Player(
             IconButton(
                 if (volume.muted) SPEAKER_MUTED else SPEAKER,
                 "Volume",
-                Modifier.fillMaxWidth().height(48.dp),
+                Modifier.fillMaxWidth().height(44.dp),
                 text = if (volume.muted) null else "${volume.level}",
                 onClick = openVolume,
             )
@@ -198,7 +200,7 @@ private fun Cover(image: ByteArray?, modifier: Modifier) {
     val bitmap = remember(image) {
         image?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap()
     }
-    Box(modifier.clip(TileShape).background(Tile), contentAlignment = Alignment.Center) {
+    Box(modifier.pill(shape = TileShape), contentAlignment = Alignment.Center) {
         if (bitmap != null) {
             Image(bitmap, contentDescription = null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else {
@@ -219,8 +221,7 @@ private fun IconButton(
     val haptics = LocalHapticFeedback.current
     Row(
         modifier
-            .clip(TileShape)
-            .background(Tile)
+            .pill()
             .clickable(enabled) {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
@@ -270,8 +271,7 @@ private fun VolumePanel(volume: VolumeInfo, send: (ClientMessage) -> Unit, close
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .clip(TileShape)
-                .background(Tile)
+                .pill(shape = TileShape)
                 .semantics {
                     contentDescription = "Regola volume"
                     progressBarRangeInfo = ProgressBarRangeInfo(level.toFloat(), 0f..100f)
@@ -309,12 +309,12 @@ private fun VolumePanel(volume: VolumeInfo, send: (ClientMessage) -> Unit, close
         IconButton(
             if (volume.muted) SPEAKER_MUTED else SPEAKER,
             if (volume.muted) "Riattiva audio" else "Disattiva audio",
-            Modifier.fillMaxWidth().height(48.dp),
+            Modifier.fillMaxWidth().height(44.dp),
         ) {
             touches++
             chosen = null
             send(ClientMessage.Mute(!volume.muted))
         }
-        IconButton("M6 6l12 12M18 6L6 18", "Chiudi volume", Modifier.fillMaxWidth().height(48.dp), onClick = close)
+        IconButton("M6 6l12 12M18 6L6 18", "Chiudi volume", Modifier.fillMaxWidth().height(44.dp), onClick = close)
     }
 }

@@ -7,6 +7,7 @@
 use super::identity::{self, Identity};
 use super::inventor::Inventor;
 use super::media::{self, Media};
+use super::theme::{SharedTheme, Theme};
 use super::{FavoriteWindows, Program, Programs, Wake, icon, start_menu};
 use crate::desktop::{Candidate, IconStore, Snapshot, windows_of};
 use crate::log;
@@ -49,6 +50,7 @@ pub struct Links {
     pub inventor: Arc<Inventor>,
     pub media: Arc<Media>,
     pub wake: Arc<Wake>,
+    pub theme: SharedTheme,
 }
 
 pub fn run(sender: watch::Sender<Arc<Snapshot>>, links: Links) {
@@ -144,10 +146,11 @@ impl Watcher {
     fn snapshot(&mut self) -> Snapshot {
         let locked = is_locked();
         let away = locked || idle_time() > AWAY_AFTER;
+        let Theme { accent, wallpaper } = self.links.theme.lock().unwrap().clone();
         if locked {
             self.links.inventor.set_foreground(false);
             // A PC bloccato i titoli delle finestre non devono restare visibili.
-            return Snapshot { locked, away, ..Default::default() };
+            return Snapshot { accent, wallpaper, locked, away, ..Default::default() };
         }
 
         let current = task_windows();
@@ -225,7 +228,7 @@ impl Watcher {
         let media::State { track, cover, volume, capture } = self.links.media.state();
         // In riunione si può stare a lungo senza toccare il mouse.
         let away = away && capture == Default::default();
-        Snapshot { favorites, windows, panel, track, cover, volume, capture, locked, away }
+        Snapshot { favorites, windows, panel, track, cover, volume, capture, accent, wallpaper, locked, away }
     }
 
     /// I programmi aperti per cui si possono creare pulsanti.

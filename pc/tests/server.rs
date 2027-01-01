@@ -1,4 +1,5 @@
 use dashboard_pc::desktop::{Action, Desktop, IconStore, MediaCommand, Snapshot};
+use dashboard_pc::calendar::{Calendars, FetchError};
 use dashboard_pc::pairing::Pairing;
 use dashboard_pc::protocol::{Capture, CaptureState, ClientMessage, FavoriteInfo, MediaAction, MediaInfo, PanelButton, PanelInfo, ServerMessage, WindowInfo, VERSION};
 use dashboard_pc::server::Server;
@@ -44,6 +45,10 @@ impl Desktop for FakeDesktop {
         self.media.lock().unwrap().push(command);
         Ok(())
     }
+    fn show_desktop(&self) -> Result<(), String> {
+        self.opened.lock().unwrap().push(("desktop".into(), false));
+        Ok(())
+    }
     fn lock(&self) -> Result<(), String> {
         self.opened.lock().unwrap().push(("lock".into(), false));
         Ok(())
@@ -74,6 +79,16 @@ fn window(id: i64, icon: &str) -> WindowInfo {
     }
 }
 
+const CALENDAR: &str = "https://calendar.google.com/calendar/ical/io%40example.com/private-abc/basic.ics";
+
+fn fake_google(url: &str) -> Result<Vec<u8>, FetchError> {
+    if url != CALENDAR {
+        return Err(FetchError::Status(404));
+    }
+    let today = chrono::Local::now().format("%Y%m%d");
+    Ok(format!("BEGIN:VCALENDAR\r\nX-WR-CALNAME:Lavoro\r\nBEGIN:VEVENT\r\nUID:1\r\nDTSTART;VALUE=DATE:{today}\r\nSUMMARY:Fiera\r\nEND:VEVENT\r\nEND:VCALENDAR").into())
+}
+
 async fn start(name: &str) -> Fixture {
     let path = std::env::temp_dir().join(format!("dashboard-{}-{name}.json", std::process::id()));
     let _ = std::fs::remove_file(&path);
@@ -86,9 +101,11 @@ async fn start(name: &str) -> Fixture {
     let snapshot = Snapshot { panel: Some(panel), favorites: vec![favorite], windows: vec![window(1, &icon), window(2, &icon)], ..Default::default() };
     let codes = Arc::new(Mutex::new(Vec::new()));
     let sink = codes.clone();
+    let settings = Arc::new(Settings::load(path.clone()).unwrap());
     let server = Arc::new(Server {
+        calendars: Arc::new(Calendars::new(settings.clone(), fake_google)),
         desktop: FakeDesktop { state: watch::Sender::new(Arc::new(snapshot)), icons, calls: Default::default(), opened: Default::default(), media: Default::default() },
-        settings: Arc::new(Settings::load(path.clone()).unwrap()),
+        settings,
         pairing: Pairing::default(),
         pc_name: "PC".into(),
         show_code: Box::new(move |c| sink.lock().unwrap().push(c)),
@@ -113,7 +130,7 @@ impl Phone {
     async fn send(&mut self, m: ClientMessage) {
         self.0.send(Message::text(serde_json::to_string(&m).unwrap())).await.unwrap();
     }
-    /// Ignora i messaggi sul Wi-Fi, che arrivano in un momento qualsiasi.
+    /// Ignora Wi-Fi e calendari, che arrivano in un momento qualsiasi.
     fn without_wifi(self) -> Self {
         Phone(self.0, true)
     }
@@ -121,7 +138,7 @@ impl Phone {
     async fn recv(&mut self) -> Option<ServerMessage> {
         loop {
             let message = self.recv_any().await;
-            if !(self.1 && matches!(message, Some(ServerMessage::Wifi { .. }))) {
+            if !(self.1 && matches!(message, Some(ServerMessage::Wifi { .. } | ServerMessage::Calendar { .. }))) {
                 return message;
             }
         }
@@ -136,11 +153,12 @@ impl Phone {
         }
     }
     async fn skip_initial_state(&mut self) {
-        let (mut panel, mut wifi) = (false, false);
-        while !(panel && wifi) {
+        let (mut panel, mut wifi, mut calendar) = (false, false, false);
+        while !(panel && wifi && calendar) {
             match self.recv().await.unwrap() {
                 ServerMessage::Panel { .. } => panel = true,
                 ServerMessage::Wifi { .. } => wifi = true,
+                ServerMessage::Calendar { .. } => calendar = true,
                 _ => {}
             }
         }
@@ -369,9 +387,33 @@ async fn camera_can_be_blocked_only_while_offered() {
     f.server.desktop.state.send_modify(|s| *s = Arc::new(Snapshot { capture: capture.clone(), ..(**s).clone() }));
     assert_eq!(phone.recv().await, Some(ServerMessage::Capture { capture }));
     phone.send(ClientMessage::BlockCamera { blocked: true }).await;
+    phone.send(ClientMessage::ShowDesktop).await;
     phone.send(ClientMessage::Lock).await;
     phone.send(ClientMessage::BlockMicrophone { blocked: true }).await;
     assert!(matches!(phone.recv().await, Some(ServerMessage::Error { .. })));
     assert_eq!(*f.server.desktop.media.lock().unwrap(), [MediaCommand::BlockCamera(true)]);
-    assert_eq!(*f.server.desktop.opened.lock().unwrap(), [("lock".to_owned(), false)]);
+    assert_eq!(*f.server.desktop.opened.lock().unwrap(), [("desktop".to_owned(), false), ("lock".to_owned(), false)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sends_events_of_added_calendars() {
+    let f = start("calendar").await;
+    let token = f.server.settings.add_device("Tel").unwrap();
+    let mut phone = Phone::connect(&f, Some(token)).await;
+    phone.skip_initial_state().await;
+
+    let calendars = &f.server.calendars;
+    assert!(calendars.add("https://calendar.google.com/calendar/u/0/r").unwrap_err().contains("Indirizzo segreto"));
+    assert!(calendars.add(&CALENDAR.replace("abc", "errato")).unwrap_err().contains("copialo di nuovo"));
+    calendars.add(&format!(" {CALENDAR}\n")).unwrap();
+    assert!(calendars.add(CALENDAR).is_err(), "doppione");
+    let Some(ServerMessage::Calendar { now, calendar, .. }) = phone.recv().await else { panic!() };
+    assert!(calendar.configured && now > 0);
+    assert_eq!(calendar.events.iter().map(|e| (e.title.as_str(), e.all_day)).collect::<Vec<_>>(), [("Fiera", true)]);
+    assert_eq!(calendars.status()[0].name, "Lavoro");
+    assert!(!calendars.refresh());
+
+    calendars.remove(0).unwrap();
+    let Some(ServerMessage::Calendar { calendar, .. }) = phone.recv().await else { panic!() };
+    assert!(!calendar.configured && calendar.events.is_empty());
 }

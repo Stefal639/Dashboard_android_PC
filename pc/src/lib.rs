@@ -2,7 +2,9 @@
 //! moduli separati, così si può compilare e provare anche su altri sistemi.
 
 pub mod adb;
+pub mod calendar;
 pub mod desktop;
+pub mod ics;
 pub mod keys;
 pub mod log;
 pub mod pairing;
