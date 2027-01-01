@@ -263,22 +263,45 @@ try {
       return (await until("sfida", () => last.unlock_challenge)).challenge;
     });
   const trace = () => console.log("passi:", powershell("(Get-ItemProperty HKLM:\\SOFTWARE\\DashboardPC\\Sblocco).Traccia"));
-  send({ type: "lock" });
-  await until("PC bloccato", () => last.status.locked, 10000);
-  console.log("blocco del PC: riuscito");
+  const lock = async () => {
+    send({ type: "lock" });
+    await until("PC bloccato", () => last.status.locked, 10000);
+  };
+  const attempt = async (text) => {
+    delete last.unlock_failed;
+    const message = seal(text, Buffer.from(await challenge(), "base64")).toString("base64");
+    send({ type: "unlock", message });
+  };
+  const started = new Date().toISOString();
+  // Gli accessi registrati da Windows: 4624 riuscito, 4625 fallito, 4801 sbloccato.
+  const logons = () =>
+    powershell(`Get-WinEvent -FilterHashtable @{LogName='Security';Id=4624,4625,4634,4647,4800,4801;StartTime=[datetime]'${started}'} |
+      ForEach-Object { $x=([xml]$_.ToXml()).Event.EventData.Data; $v={param($n) ($x | Where-Object Name -eq $n).'#text'};
+        "$($_.TimeCreated.ToString('HH:mm:ss')) $($_.Id) tipo $(& $v LogonType) $(& $v TargetUserName) $(& $v Status) $(& $v SubStatus)" }`);
   try {
-    const attempt = async (text) => {
-      const message = seal(text, Buffer.from(await challenge(), "base64")).toString("base64");
-      send({ type: "unlock", message });
-    };
+    for (const time of ["primo", "secondo"]) {
+      await lock();
+      console.log("blocco del PC: riuscito");
+      await attempt(password);
+      await until(`${time} sblocco`, () => !last.status.locked);
+      console.log(`${time} sblocco del PC: riuscito`);
+      trace();
+    }
+    await lock();
     await attempt("sbagliata");
     await until("password errata", () => last.unlock_failed?.wrong_password);
     assert(last.status.locked);
+    console.log("password errata: rifiutata");
     await attempt(password);
-    await until("PC sbloccato", () => !last.status.locked);
-    console.log("sblocco del PC: riuscito");
+    await until("sblocco dopo una password errata", () => !last.status.locked);
+    console.log("sblocco dopo una password errata: riuscito");
   } finally {
     trace();
+    try {
+      console.log(`accessi:\n${logons()}`);
+    } catch (e) {
+      console.log("accessi non letti:", e.message.slice(0, 300));
+    }
   }
   assert(!log().includes(password), "la password non deve finire nel log");
   execFileSync(exe, ["--rimuovi-sblocco"]);
