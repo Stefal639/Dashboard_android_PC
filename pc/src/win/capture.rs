@@ -7,7 +7,7 @@
 //! altrimenti togliendo alle app il permesso, come in Impostazioni → Privacy.
 
 use super::identity::process_name;
-use super::{camera_switch, registry};
+use super::{browser, camera_switch, registry};
 use crate::log;
 use crate::protocol::{Capture, CaptureState};
 use crate::settings::Settings;
@@ -40,6 +40,8 @@ pub struct Blocker {
     cameras: Option<CameraMonitor>,
     /// Ultimo tentativo di avviare `cameras`.
     started: Instant,
+    /// Il blocco c'è, ma Windows non ha confermato che la videocamera sia spenta.
+    uncertain: bool,
     /// Videocamere che si possono spegnere, e quando lo si è controllato.
     switchable: (Vec<String>, Instant),
     /// Se l'autorizzazione a spegnerle è già stata chiesta da quando il programma è aperto.
@@ -53,7 +55,7 @@ impl Blocker {
         let cameras = CameraMonitor::start()
             .inspect_err(|e| log!("controllo della videocamera non disponibile: {e}"))
             .ok();
-        Self { settings, blocked_microphones: BTreeMap::new(), cameras, started: Instant::now(), switchable: (camera_switch::covered(), Instant::now()), asked: false, reported: Default::default() }
+        Self { settings, blocked_microphones: BTreeMap::new(), cameras, started: Instant::now(), uncertain: false, switchable: (camera_switch::covered(), Instant::now()), asked: false, reported: Default::default() }
     }
 
     /// Un dispositivo compare se un'app lo usa. Resta finché è bloccato: molte
@@ -70,13 +72,13 @@ impl Blocker {
             self.switchable = (camera_switch::covered(), Instant::now());
         }
         let switched_off = self.switched_off();
-        if self.cameras.is_none() && !switched_off && self.started.elapsed() > SWITCHABLE_CHECK {
+        if self.cameras.is_none() && !switched_off && !camera_switch::service_disabled() && self.started.elapsed() > SWITCHABLE_CHECK {
             self.started = Instant::now();
             self.cameras = CameraMonitor::start().ok();
         }
         // Il registro di Windows può restare indietro: una videocamera spenta non la usa nessuno.
-        let users = if switched_off && nothing_left_on() { BTreeSet::new() } else { self.camera_users() };
-        let in_use = !users.is_empty();
+        let users = if switched_off && camera_switch::cameras().is_empty() { BTreeSet::new() } else { self.camera_users() };
+        let in_use = !users.is_empty() || self.uncertain;
         self.report(1, "videocamera", users);
         let blocked = switched_off || self.camera_blocked();
         let camera = (in_use || blocked).then_some(CaptureState { in_use, blocked });
@@ -145,9 +147,7 @@ impl Blocker {
     }
 
     fn switched_off(&self) -> bool {
-        let devices = &self.switchable.0;
-        devices.iter().any(|d| camera_switch::is_disabled(d) == Some(true))
-            || !devices.is_empty() && camera_switch::service_disabled()
+        self.switchable.0.iter().any(|d| camera_switch::is_disabled(d) == Some(true))
     }
 
     fn camera_blocked(&self) -> bool {
@@ -167,7 +167,9 @@ impl Blocker {
         let error = |e: windows::core::Error| format!("Videocamera: {}", e.message());
         self.switchable = (camera_switch::covered(), Instant::now());
         if !blocked {
-            if self.switched_off() {
+            log!("videocamera da riaccendere");
+            self.uncertain = false;
+            if self.switched_off() || !self.switchable.0.is_empty() && camera_switch::service_disabled() {
                 self.cameras = None; // Il servizio a cui era collegato non c'è più.
                 camera_switch::switch(false)?;
             }
@@ -182,8 +184,14 @@ impl Blocker {
         if connected {
             // Dipende dal servizio che sta per fermarsi: riparte da solo alla riaccensione.
             self.cameras = None;
-            camera_switch::switch(true)?;
-            if nothing_left_on() {
+            // Il permesso tolto impedisce alle app di riprenderla mentre la si spegne.
+            self.deny_camera()?;
+            if let Err(message) = camera_switch::switch(true) {
+                self.uncertain = true;
+                return Err(message);
+            }
+            log!("videocamera spenta");
+            if camera_switch::cameras().is_empty() {
                 return Ok(());
             }
             return self.camera_stops("Un'altra videocamera è ancora accesa: nelle opzioni di DashboardPC togli e rimetti «Spegni del tutto la videocamera»");
@@ -197,6 +205,15 @@ impl Blocker {
             });
             return Err("Conferma sul PC la richiesta di Windows: la videocamera si spegnerà subito dopo".into());
         }
+        self.deny_camera()?;
+        browser::release_camera();
+        // Le app classiche non perdono una videocamera già accesa: meglio dirlo.
+        self.camera_stops("L'app sta ancora usando la videocamera. Attiva «Spegni del tutto la videocamera» nelle opzioni di DashboardPC")
+    }
+
+    /// Toglie alle app il permesso di usare le videocamere, come nelle impostazioni di Windows.
+    fn deny_camera(&self) -> std::result::Result<(), String> {
+        let error = |e: windows::core::Error| format!("Videocamera: {}", e.message());
         // La prima riguarda tutte le app, la seconda quelle classiche.
         let keys: Vec<String> = [format!(r"{STORE}\webcam"), format!(r"{STORE}\webcam\NonPackaged")]
             .into_iter()
@@ -207,8 +224,7 @@ impl Blocker {
         for key in &keys {
             registry::set_string(key, "Value", "Deny").map_err(error)?;
         }
-        // Le app classiche non perdono una videocamera già accesa: meglio dirlo.
-        self.camera_stops("L'app sta ancora usando la videocamera. Attiva «Spegni del tutto la videocamera» nelle opzioni di DashboardPC")
+        Ok(())
     }
 
     fn camera_stops(&self, otherwise: &str) -> std::result::Result<(), String> {
@@ -227,11 +243,6 @@ impl Blocker {
             log!("blocco della videocamera: {e:#}");
         }
     }
-}
-
-/// Nessuna videocamera può più mandare immagini alle app.
-fn nothing_left_on() -> bool {
-    camera_switch::service_disabled() || camera_switch::cameras().is_empty()
 }
 
 /// Chi risulta usare il dispositivo secondo il registro. Le versioni recenti di

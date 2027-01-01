@@ -1,6 +1,7 @@
 //! Accesso a Windows: elenco finestre, icone e comandi.
 
 pub mod autostart;
+pub mod browser;
 pub mod camera_switch;
 mod capture;
 mod dispatch;

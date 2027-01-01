@@ -5,7 +5,7 @@
 //! volta sola la creazione di due attività pianificate che eseguono comandi di Windows
 //! con argomenti fissi: chi le avvia può solo spegnere e riaccendere le videocamere.
 
-use super::{com_thread, elevation};
+use super::{browser, com_thread, elevation};
 use crate::log;
 use std::collections::BTreeSet;
 use std::os::windows::process::CommandExt;
@@ -107,9 +107,14 @@ fn node(device: &str) -> Option<u32> {
 
 /// `None` se non è collegato.
 pub fn is_disabled(device: &str) -> Option<bool> {
+    status(device).map(|(_, problem)| problem == CM_PROB_DISABLED.0)
+}
+
+/// Stato e problema, come li riferisce Windows.
+fn status(device: &str) -> Option<(u32, u32)> {
     let (mut status, mut problem) = (CM_DEVNODE_STATUS_FLAGS::default(), CM_PROB::default());
     let result = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, node(device)?, 0) };
-    (result == CR_SUCCESS).then_some(problem == CM_PROB_DISABLED)
+    (result == CR_SUCCESS).then_some((status.0, problem.0))
 }
 
 fn service() -> Result<ITaskService> {
@@ -150,7 +155,7 @@ fn devices_in(xml: &str) -> Vec<String> {
 
 /// I comandi di Windows per spegnere o riaccendere. Finché un'app riceve immagini il
 /// dispositivo non si può disattivare, e le app si ricollegano subito: il servizio che le
-/// distribuisce va fermato e tenuto spento. Basta già questo a togliere la videocamera.
+/// distribuisce va fermato e tenuto spento. Chi la apre direttamente va fermato a parte (`browser`).
 fn commands(off: bool, devices: &[String]) -> Vec<(&'static str, String)> {
     let devices = devices.iter().map(|id| ("pnputil", format!("{} \"{id}\"", if off { "/disable-device" } else { "/enable-device" })));
     let mut list = vec![("sc", format!("config {SERVICE} start= {}", if off { "disabled" } else { "demand" }))];
@@ -238,7 +243,7 @@ fn run(name: &'static str) -> Result<()> {
 pub fn describe(devices: &[String]) -> String {
     let result = com_thread(|| unsafe { folder()?.GetTask(&BSTR::from(OFF))?.LastTaskResult() });
     let result = result.map_or_else(|e| e.message(), |code| format!("{code:#x}"));
-    let devices: Vec<String> = devices.iter().map(|d| format!("{d} spenta={:?}", is_disabled(d))).collect();
+    let devices: Vec<String> = devices.iter().map(|d| format!("{d} spenta={:?} stato={:x?}", is_disabled(d), status(d))).collect();
     let service = service_state().map_or_else(|e| e.message(), |(start, state)| format!("avvio {} stato {}", start.0, state.0));
     format!("[{}] esito dell'attività {result}; servizio {service}", devices.join(", "))
 }
@@ -247,6 +252,9 @@ pub fn describe(devices: &[String]) -> String {
 pub fn switch(off: bool) -> std::result::Result<(), String> {
     let error = |e: windows::core::Error| format!("Videocamera: {}", e.message());
     let devices = covered();
+    if off {
+        browser::release_camera();
+    }
     run(if off { OFF } else { ON }).map_err(error)?;
     let start = Instant::now();
     let mut retried = false;
@@ -257,22 +265,22 @@ pub fn switch(off: bool) -> std::result::Result<(), String> {
         }
         if !retried && start.elapsed() > RETRY_AFTER {
             log!("videocamera non {}: {}", if off { "spenta" } else { "riaccesa" }, describe(&devices));
-            if off && service_disabled() {
-                return Ok(()); // Il dispositivo resta acceso, ma le app non ne ricevono più nulla.
-            }
             retried = true;
             let _ = run(if off { OFF } else { ON });
         }
+        // Una pagina può riprenderla subito: finché Windows non l'ha spenta si insiste.
+        if off {
+            browser::release_camera();
+        }
         if start.elapsed() > SWITCH_LIMIT {
             log!("videocamera, rinuncia: {}", describe(&devices));
-            if !off {
-                return Err("Windows non riesce a riaccendere la videocamera: scollegala e ricollegala, o riavvia il PC".into());
-            }
-            // Altrimenti Windows la spegnerebbe al prossimo riavvio.
-            let _ = run(ON);
-            return Err("Windows non riesce a spegnere la videocamera mentre è in uso: spegnila dall'app".into());
+            return Err(if off {
+                "La videocamera potrebbe essere ancora accesa: controlla la spia e spegnila anche dall'app".into()
+            } else {
+                "Windows non riesce a riaccendere la videocamera: scollegala e ricollegala, o riavvia il PC".into()
+            });
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(150));
     }
 }
 
