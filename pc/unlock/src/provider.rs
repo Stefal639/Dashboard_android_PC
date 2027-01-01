@@ -6,6 +6,7 @@
 use crate::{CLSID, pipe, reply, store};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -50,6 +51,14 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State { password: None, result: None, events: None });
 
+/// Dopo un rifiuto Windows mostra un avviso e attende OK dalla tastiera: una password
+/// consegnata adesso verrebbe usata solo allora, da chiunque lo prema.
+static BLOCKED: AtomicBool = AtomicBool::new(false);
+
+pub fn is_blocked() -> bool {
+    BLOCKED.load(Ordering::SeqCst)
+}
+
 fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -73,10 +82,15 @@ pub fn refresh() {
     }
 }
 
-pub fn forget() {
+/// Chiude il tentativo. Se Windows ha preso la password senza accettarla, non se ne
+/// presentano altre finché la schermata di blocco non riparte.
+pub fn finish(result: u8) {
     let mut state = state();
-    state.password = None;
+    let taken = state.password.take().is_none();
     state.result = None;
+    if taken && result != reply::UNLOCKED {
+        BLOCKED.store(true, Ordering::SeqCst);
+    }
 }
 
 #[derive(Clone)]
@@ -110,6 +124,7 @@ impl ICredentialProvider_Impl for Provider_Impl {
 
     fn Advise(&self, events: Ref<ICredentialProviderEvents>, context: usize) -> Result<()> {
         state().events = Some(Events(events.ok()?.clone(), context));
+        BLOCKED.store(false, Ordering::SeqCst);
         pin();
         pipe::start();
         Ok(())

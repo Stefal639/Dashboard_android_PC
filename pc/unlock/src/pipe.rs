@@ -109,15 +109,22 @@ unsafe fn answer(pipe: HANDLE, challenge: &[u8; CHALLENGE]) -> Result<bool> {
             }
             filled += read as usize;
         }
+        if provider::is_blocked() {
+            store::add_trace("in attesa della tastiera");
+            WriteFile(pipe, Some(&[reply::REFUSED]), None, None)?;
+            FlushFileBuffers(pipe)?;
+            return Ok(true);
+        }
         let password = store::private_key().and_then(|key| crypto::open(&key, challenge, &message));
         let result = match password {
             Some(password) => {
                 store::add_trace("password ricevuta");
-                provider::submit(&password).recv_timeout(RESULT_LIMIT).unwrap_or(reply::TIMEOUT)
+                let result = provider::submit(&password).recv_timeout(RESULT_LIMIT).unwrap_or(reply::TIMEOUT);
+                provider::finish(result);
+                result
             }
             None => reply::INVALID,
         };
-        provider::forget();
         if result != reply::UNLOCKED {
             provider::refresh(); // Torna invisibile.
         }

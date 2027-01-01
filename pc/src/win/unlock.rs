@@ -109,7 +109,7 @@ pub fn unlock(message: &str) -> std::result::Result<(), UnlockError> {
     match result {
         Ok((_, Some(reply::UNLOCKED))) => Ok(()),
         Ok((_, Some(reply::WRONG_PASSWORD))) => Err(UnlockError::WrongPassword),
-        Ok((_, Some(reply::REFUSED))) => other("Windows ha rifiutato l'accesso: sblocca il PC dalla tastiera"),
+        Ok((_, Some(reply::REFUSED))) => other("Windows non ha accettato l'accesso: questa volta sblocca il PC dalla tastiera"),
         Ok((_, Some(reply::INVALID))) => other("Sblocco non riuscito, riprova"),
         _ => other("La schermata di blocco non ha risposto, riprova"),
     }

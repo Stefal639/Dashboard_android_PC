@@ -272,12 +272,6 @@ try {
     const message = seal(text, Buffer.from(await challenge(), "base64")).toString("base64");
     send({ type: "unlock", message });
   };
-  const started = new Date().toISOString();
-  // Gli accessi registrati da Windows: 4624 riuscito, 4625 fallito, 4801 sbloccato.
-  const logons = () =>
-    powershell(`Get-WinEvent -FilterHashtable @{LogName='Security';Id=4624,4625,4634,4647,4800,4801;StartTime=[datetime]'${started}'} |
-      ForEach-Object { $x=([xml]$_.ToXml()).Event.EventData.Data; $v={param($n) ($x | Where-Object Name -eq $n).'#text'};
-        "$($_.TimeCreated.ToString('HH:mm:ss')) $($_.Id) tipo $(& $v LogonType) $(& $v TargetUserName) $(& $v Status) $(& $v SubStatus)" }`);
   try {
     for (const time of ["primo", "secondo"]) {
       await lock();
@@ -292,16 +286,13 @@ try {
     await until("password errata", () => last.unlock_failed?.wrong_password);
     assert(last.status.locked);
     console.log("password errata: rifiutata");
+    // Windows ora attende OK dalla tastiera: la password giusta non deve restare in sospeso.
     await attempt(password);
-    await until("sblocco dopo una password errata", () => !last.status.locked);
-    console.log("sblocco dopo una password errata: riuscito");
+    await until("rifiuto fino alla tastiera", () => last.unlock_failed?.wrong_password === false);
+    assert(last.status.locked);
+    console.log("dopo il rifiuto: serve la tastiera");
   } finally {
     trace();
-    try {
-      console.log(`accessi:\n${logons()}`);
-    } catch (e) {
-      console.log("accessi non letti:", e.message.slice(0, 300));
-    }
   }
   assert(!log().includes(password), "la password non deve finire nel log");
   execFileSync(exe, ["--rimuovi-sblocco"]);

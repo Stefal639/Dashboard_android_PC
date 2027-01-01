@@ -74,7 +74,8 @@ di amministratore. Senza, le app che la stanno già usando la mantengono (pulsan
 **Sbloccare il PC con l'impronta:** attiva *Sblocca il PC con l'impronta del telefono* nella scheda *Opzioni*
 (Windows chiede il permesso di amministratore), poi scrivi la password di Windows nell'app sul telefono. Da quel
 momento, a PC bloccato, tocca lo schermo del telefono e appoggia il dito. Serve la password dell'account: il PIN
-non basta. Se la cambi, disattiva e riattiva l'opzione. PIN e password continuano a funzionare come prima.
+non basta. Se la cambi, disattiva e riattiva l'opzione. Se Windows rifiuta la password, per quella
+volta sblocca dalla tastiera; poi l'app la chiede di nuovo. PIN e password continuano a funzionare come prima.
 
 **Mostrare il desktop:** il pulsante in alto a sinistra riduce a icona tutte le finestre, come Win+D;
 premuto di nuovo le riporta.

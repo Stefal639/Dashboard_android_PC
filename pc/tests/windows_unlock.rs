@@ -176,6 +176,12 @@ fn logs_on_with_the_password_from_the_phone() {
         assert_eq!(wrong.join().unwrap(), Err(UnlockError::WrongPassword));
         changed.recv_timeout(Duration::from_secs(5)).expect("deve tornare invisibile");
 
+        // Finché Windows attende la tastiera, nemmeno la password giusta viene presentata.
+        assert!(matches!(attempt(seal(PASSWORD)).join().unwrap(), Err(UnlockError::Other(_))));
+        assert!(changed.recv_timeout(Duration::from_millis(500)).is_err(), "non deve ricomparire");
+        provider.UnAdvise().unwrap();
+        provider.Advise(&events, 42).unwrap();
+
         let message = seal(PASSWORD);
         let right = attempt(message.clone());
         lock_screen_logs_on(&provider, &changed);
