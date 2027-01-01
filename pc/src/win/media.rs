@@ -168,12 +168,7 @@ impl Worker {
             old.cover.clone()
         } else {
             let cover = properties.Thumbnail().and_then(|t| read_image(&t));
-            if let Err(e) = &cover
-                && !same
-                && !e.code().is_ok()
-            {
-                log!("copertina non leggibile: {e}");
-            }
+            log!("DIAG copertina: {:?} miniatura {:?}", cover.as_ref().map(|c| c.len()), properties.Thumbnail().map(|_| ()));
             cover.ok()
         };
         Ok((track, cover))
@@ -226,6 +221,7 @@ fn read_image(reference: &IRandomAccessStreamReference) -> Result<Arc<str>> {
     wait(&request, ANSWER_LIMIT)?;
     let stream = request.GetResults()?;
     let size = stream.Size()?;
+    log!("DIAG dimensione {size}");
     if size == 0 || size > MAX_COVER {
         return Err(Error::empty());
     }

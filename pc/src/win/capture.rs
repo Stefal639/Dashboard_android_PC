@@ -42,7 +42,7 @@ pub struct Blocker {
 
 impl Blocker {
     pub fn new(settings: Arc<Settings>) -> Self {
-        let cameras = CameraMonitor::start()
+        let cameras = if std::env::var_os("SENZA_CAMERA").is_some() { Err(Error::empty()) } else { CameraMonitor::start() }
             .inspect_err(|e| log!("controllo della videocamera non disponibile: {e}"))
             .ok();
         Self { settings, blocked_microphones: BTreeMap::new(), cameras, reported: Default::default() }
