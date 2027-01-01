@@ -2,7 +2,7 @@
 // di configurazione e la comanda come farebbe il telefono.
 // Uso: node run.mjs <percorso di DashboardPC.exe>
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execSync, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -111,6 +111,28 @@ try {
   await page.locator("#chosen li").first().waitFor();
   await until("stato collegato", async () => (await page.locator("#status").textContent()) === "Telefono collegato");
   console.log("OK");
+} catch (error) {
+  console.error(error);
+  const show = (what, read) => {
+    try {
+      console.error(`--- ${what}\n${read()}`);
+    } catch (e) {
+      console.error(`--- ${what}: ${e.message}`);
+    }
+  };
+  show("codice di uscita", () => app.exitCode);
+  show("log", () => readFileSync(join(appData, "DashboardPC", "log.txt"), "utf8"));
+  show("finestre", () =>
+    execSync(`powershell -Command "Get-Process | ? MainWindowTitle | select Name,MainWindowTitle | ft -auto | out-string -width 200"`, { encoding: "utf8" }),
+  );
+  show("WebView2", () =>
+    execSync(
+      `powershell -Command "Get-CimInstance Win32_Process -Filter \\"Name='msedgewebview2.exe'\\" | select -expand CommandLine"`,
+      { encoding: "utf8" },
+    ),
+  );
+  app.kill();
+  process.exit(1);
 } finally {
   app.kill();
 }
