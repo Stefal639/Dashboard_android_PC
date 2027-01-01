@@ -30,6 +30,8 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(1);
 const COMMAND_LIMIT: Duration = Duration::from_secs(4);
 /// Molti lettori pubblicano la copertina poco dopo il titolo.
 const COVER_SETTLES: Duration = Duration::from_secs(4);
+/// Se manca del tutto si insiste più a lungo: alcuni lettori la scaricano da Internet.
+const COVER_ARRIVES: Duration = Duration::from_secs(60);
 const MAX_COVER: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -161,7 +163,8 @@ impl Worker {
         if !same {
             self.track_since = Instant::now();
         }
-        let cover = if same && self.track_since.elapsed() > COVER_SETTLES {
+        let limit = if old.cover.is_some() { COVER_SETTLES } else { COVER_ARRIVES };
+        let cover = if same && self.track_since.elapsed() > limit {
             old.cover.clone()
         } else {
             let cover = properties.Thumbnail().and_then(|t| read_image(&t));
