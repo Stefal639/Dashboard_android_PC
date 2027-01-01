@@ -16,7 +16,7 @@ use windows::Win32::System::WinRT::{
     ISystemMediaTransportControlsInterop, RO_INIT_SINGLETHREADED, RoInitialize,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DispatchMessageW, GetMessageW, MSG, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CreateWindowExW, DispatchMessageW, GetMessageW, MSG, SetTimer, WM_TIMER, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::core::{HSTRING, Ref, Result, factory, w};
 
@@ -62,7 +62,13 @@ fn player(pressed: Arc<Mutex<Vec<Button>>>) -> Result<()> {
         controls.SetPlaybackStatus(MediaPlaybackStatus::Playing)?;
 
         let mut message = MSG::default();
+        if std::env::var_os("RIPETI").is_some() {
+            SetTimer(None, 0, 2000, None);
+        }
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
+            if message.message == WM_TIMER {
+                display.Update()?;
+            }
             DispatchMessageW(&message);
         }
         Ok(())

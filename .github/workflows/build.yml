@@ -8,10 +8,11 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo test --locked --target x86_64-pc-windows-msvc --test windows_media --no-run
       - run: |
-          $t = { cargo test --locked --target x86_64-pc-windows-msvc --test windows_media -- --nocapture 2>&1 | Select-String -NotMatch "wallpaper" | Select-Object -Last 45 | Out-String }
-          echo "=== TUTTO"; & $t
-          echo "=== TUTTO BIS"; & $t
-          $env:SENZA_CAMERA = 1; echo "=== SENZA CAMERA"; & $t
-          $env:SENZA_TEMA = 1; echo "=== SENZA ENTRAMBI"; & $t
-          Remove-Item env:SENZA_CAMERA; echo "=== SENZA TEMA"; & $t
+          function Prova($nome) {
+            $esiti = 1..8 | % { $o = cargo test --locked --target x86_64-pc-windows-msvc --test windows_media 2>&1 | Out-String; if ($o -match "finished in ([\d.]+)s\s*$|test result: (\w+)") { ($o | Select-String "test result: (\w+).*finished in ([\d.]+)s").Matches[0].Groups[1,2].Value -join ":" } }
+            echo "ESITI $nome $esiti"
+          }
+          Prova "tutto"
+          $env:RIPETI = 1; Prova "tutto+ripeti"; Remove-Item env:RIPETI
+          $env:SENZA_CAMERA = 1; $env:SENZA_TEMA = 1; Prova "senza-novita"
           exit 0
