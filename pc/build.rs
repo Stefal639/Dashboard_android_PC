@@ -18,17 +18,18 @@ fn build_unlock_dll() {
     for file in ["unlock/src", "unlock/Cargo.toml", "unlock/Cargo.lock"] {
         println!("cargo:rerun-if-changed={file}");
     }
-    let directory = out.join("unlock");
+    // Non in OUT_DIR: i percorsi supererebbero i 260 caratteri ammessi dal linker di Windows.
+    let directory = Path::new("unlock/target");
     let status = Command::new(std::env::var_os("CARGO").unwrap())
         .args(["rustc", "--release", "--locked", "--lib", "--crate-type", "cdylib", "--features", "dll"])
         .args(["--manifest-path", "unlock/Cargo.toml", "--target", &target, "--target-dir"])
-        .arg(&directory)
+        .arg(directory)
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         // Nella schermata di blocco le librerie di Visual C++ possono mancare.
         .env("RUSTFLAGS", "-Ctarget-feature=+crt-static")
         .status()
         .expect("avvio di cargo per unlock");
     assert!(status.success(), "compilazione di unlock non riuscita");
-    let dll = directory.join(Path::new(&target)).join("release/dashboard_unlock.dll");
+    let dll = directory.join(&target).join("release/dashboard_unlock.dll");
     std::fs::copy(dll, out.join("unlock.dll")).expect("copia di unlock.dll");
 }
