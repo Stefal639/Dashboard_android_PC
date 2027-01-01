@@ -9,6 +9,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -78,6 +81,30 @@ class DashboardScreenTest {
         compose.onNodeWithText("Calcolatrice").performClick()
         compose.onNodeWithText("Teams").performTouchInput { longClick() }
         assertEquals(listOf("calc" to false, "teams" to true), opened)
+    }
+
+    @Test
+    fun panelTakesTheCenterAndKeepsSwitching() {
+        // Le stesse icone usate dal PC.
+        val icons = Json.parseToJsonElement(File("../../pc/ui/icons.json").readText()).jsonObject
+        fun button(label: String, icon: String) =
+            PanelButton(label, label, icons.getValue(icon).jsonPrimitive.content)
+        val buttons = listOf(
+            button("Linea", "line"), button("Cerchio", "circle"), button("Rettangolo", "rect"),
+            button("Arco", "arc"), button("Quota", "dimension"), button("Taglia", "trim"),
+            button("Estendi", "extend"), button("Offset", "offset"), button("Specchio", "mirror"),
+            button("Raccordo", "fillet"), button("Proietta geometria", "project"),
+            button("Poligono", "polygon"), button("Spline", "spline"), button("Fine schizzo", "check"),
+        )
+        show(ready.copy(panel = PanelInfo("Inventor – Schizzo", null, buttons)))
+        screenshot("inventor")
+        compose.onNodeWithText("Cerchio").performClick()
+        compose.onNodeWithText("Posta in arrivo").performClick()
+        compose.onNodeWithText("Staffa.ipt").performTouchInput { longClick() }
+        compose.onNodeWithText("Minimizza").performClick()
+        val expected =
+            listOf(ClientMessage.Press("Cerchio"), ClientMessage.Activate(3), ClientMessage.Minimize(1))
+        assertEquals(expected, sent)
     }
 
     @Test

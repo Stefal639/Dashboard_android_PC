@@ -1,22 +1,30 @@
 package it.dashboardpc.android
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.security.MessageDigest
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 class DashboardClientTest {
-    private class Tokens(override var token: String? = null) : TokenStore
+    private class Store(
+        override var token: String? = null,
+        override var wifi: WifiInfo? = null,
+    ) : PairingStore
 
     /** Finto PC: risponde ai messaggi e registra quelli ricevuti. */
     private class FakePc(private val reply: WebSocket.(String) -> Unit) : WebSocketListener() {
@@ -49,8 +57,8 @@ class DashboardClientTest {
         }
         val server = MockWebServer()
         repeat(2) { server.enqueue(MockResponse().withWebSocketUpgrade(pc)) }
-        val tokens = Tokens()
-        val client = DashboardClient(server.wsUrl(), "Tel", tokens, retryDelayMs = 50)
+        val store = Store()
+        val client = DashboardClient(server.wsUrl(), "Tel", store, retryDelayMs = 50)
         val job = launch(Dispatchers.Default) { client.run() }
 
         client.await { it.phase == Phase.Pairing() }
@@ -58,7 +66,7 @@ class DashboardClientTest {
         client.await { it.phase == Phase.Pairing("Codice errato") }
         client.send(ClientMessage.Pair("123456"))
         client.await { it.phase == Phase.Ready }
-        assertEquals("abc", tokens.token)
+        assertEquals("abc", store.token)
 
         pc.sockets.take().close(1000, null)
         client.await { it.phase == Phase.Connecting }
@@ -78,20 +86,63 @@ class DashboardClientTest {
         }
         val server = MockWebServer()
         server.enqueue(MockResponse().withWebSocketUpgrade(pc))
-        val client = DashboardClient(server.wsUrl(), "Tel", Tokens("t"))
+        val client = DashboardClient(server.wsUrl(), "Tel", Store("t"))
         val job = launch(Dispatchers.Default) { client.run() }
 
         val state = client.await { it.windows.isNotEmpty() }
         assertEquals(WindowInfo(5, "T", "A", "i", active = true, minimized = false), state.windows.single())
         assertEquals(listOf<Byte>(1, 2), state.icons.getValue("i").toList())
 
-        assertEquals("""{"type":"hello","version":2,"device":"Tel","token":"t"}""", pc.received.poll(5, TimeUnit.SECONDS))
+        assertEquals("""{"type":"hello","version":3,"device":"Tel","token":"t"}""", pc.received.poll(5, TimeUnit.SECONDS))
         client.send(ClientMessage.Activate(5))
         assertEquals("""{"type":"activate","id":5}""", pc.received.poll(5, TimeUnit.SECONDS))
 
         client.open(state.favorites.single(), newWindow = false)
         assertEquals("""{"type":"open","id":"X","new_window":false}""", pc.received.poll(5, TimeUnit.SECONDS))
         assertEquals("Avvio di Excel…", client.state.value.notice?.text)
+        job.cancel()
+    }
+
+    private suspend fun connectOverWifi(fingerprint: (ByteArray) -> String): DashboardState? {
+        val certificate = HeldCertificate.Builder().commonName("dashboardpc.local").build()
+        val pc = FakePc { send("""{"type":"ready","pc_name":"WIFI"}""") }
+        val server = MockWebServer()
+        server.useHttps(
+            HandshakeCertificates.Builder().heldCertificate(certificate).build().sslSocketFactory(),
+            false,
+        )
+        repeat(20) { server.enqueue(MockResponse().withWebSocketUpgrade(pc)) }
+        val wifi = WifiInfo(listOf("127.0.0.1"), server.port, fingerprint(certificate.certificate.encoded))
+        // Nessuno ascolta sulla porta del cavo.
+        val client = DashboardClient("ws://127.0.0.1:1", "Tel", Store("t", wifi), retryDelayMs = 50)
+        val job = CoroutineScope(Dispatchers.Default).launch { client.run() }
+        return withTimeoutOrNull(3000) { client.state.first { it.phase == Phase.Ready } }
+            .also { job.cancel() }
+    }
+
+    @Test
+    fun fallsBackToWifiOnlyWithTheKnownCertificate() = runBlocking {
+        val sha256 = { data: ByteArray ->
+            MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+        }
+        assertEquals("WIFI", connectOverWifi(sha256)?.pcName)
+        assertEquals(null, connectOverWifi { "00".repeat(32) })
+    }
+
+    @Test
+    fun remembersWifiFromCable() = runBlocking {
+        val pc = FakePc {
+            send("""{"type":"ready","pc_name":"PC"}""")
+            send("""{"type":"wifi","info":{"hosts":["10.0.0.2"],"port":38918,"fingerprint":"ab"}}""")
+            send("""{"type":"panel","panel":{"title":"Inventor","hint":null,"buttons":[{"id":"b","label":"Linea","icon":"M0 0"}]}}""")
+        }
+        val server = MockWebServer()
+        server.enqueue(MockResponse().withWebSocketUpgrade(pc))
+        val store = Store("t")
+        val client = DashboardClient(server.wsUrl(), "Tel", store)
+        val job = launch(Dispatchers.Default) { client.run() }
+        assertEquals("Linea", client.await { it.panel != null }.panel!!.buttons.single().label)
+        assertEquals(WifiInfo(listOf("10.0.0.2"), 38918, "ab"), store.wifi)
         job.cancel()
     }
 }

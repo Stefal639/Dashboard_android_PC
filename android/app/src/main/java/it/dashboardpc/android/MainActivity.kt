@@ -21,19 +21,24 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
 
-private const val PC_URL = "ws://127.0.0.1:38917"
+private const val USB_URL = "ws://127.0.0.1:38917"
 
 class DashboardViewModel(app: Application) : AndroidViewModel(app) {
     private val preferences = app.getSharedPreferences("dashboard", Context.MODE_PRIVATE)
 
     val client = DashboardClient(
-        url = PC_URL,
+        usbUrl = USB_URL,
         deviceName = "${Build.MANUFACTURER} ${Build.MODEL}",
-        tokens = object : TokenStore {
+        pairing = object : PairingStore {
             override var token: String?
                 get() = preferences.getString("token", null)
                 set(value) = preferences.edit { putString("token", value) }
+            override var wifi: WifiInfo?
+                get() = preferences.getString("wifi", null)?.let(protocolJson::decodeFromString)
+                set(value) =
+                    preferences.edit { putString("wifi", value?.let(protocolJson::encodeToString)) }
         },
     )
 }

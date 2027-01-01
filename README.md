@@ -1,6 +1,6 @@
 # Dashboard Android per PC
 
-Un telefono Android collegato via USB mostra a schermo intero una dashboard per
+Un telefono Android collegato via USB o Wi-Fi mostra a schermo intero una dashboard per
 comandare il PC Windows.
 
 | Cartella | Contenuto |
@@ -12,8 +12,8 @@ comandare il PC Windows.
 
 - [x] **Fase 1**: collegamento USB, schermo intero, app aperte e passaggio da una all'altra
 - [x] **Fase 2**: app preferite e finestra di configurazione
-- [ ] **Fase 3**: funzioni di Inventor con cambio automatico dei pulsanti
-- [ ] **Fase 4**: profili per altre app, Wi-Fi, installer, avvio con Windows
+- [x] **Fase 3**: funzioni di Inventor con cambio automatico dei pulsanti
+- [x] **Fase 4**: profili per altre app, Wi-Fi, installer, avvio con Windows
 
 ## Installazione
 
@@ -23,8 +23,12 @@ comandare il PC Windows.
 winget install Google.PlatformTools
 ```
 
-Poi avvia `DashboardPC.exe`. In alternativa a winget, copia la cartella
-`platform-tools` di Google accanto a `DashboardPC.exe`.
+Poi esegui `DashboardPC_…_x64-setup.exe`, che installa il programma solo per il tuo utente,
+senza diritti di amministratore. Se preferisci non installare nulla basta avviare `DashboardPC.exe`.
+In alternativa a winget, copia la cartella `platform-tools` di Google accanto a `DashboardPC.exe`.
+
+Il programma non ha una firma digitale: al primo avvio Windows può mostrare
+"PC protetto da Windows". Scegli *Ulteriori informazioni* → *Esegui comunque*.
 
 **Sul telefono** (Android 8 o successivo):
 
@@ -39,6 +43,19 @@ Poi avvia `DashboardPC.exe`. In alternativa a winget, copia la cartella
 **Scegliere le app preferite:** clicca l'icona di DashboardPC vicino all'orologio (al primo
 avvio la finestra si apre da sola). A destra ci sono le app installate, dalle più usate;
 a sinistra quelle mostrate sul telefono, da trascinare per riordinarle.
+
+**Funzioni dei programmi:** quando è attivo un programma con dei pulsanti dedicati, il telefono
+li mostra al centro. Si personalizzano nella scheda *Funzioni*: nome, icona, ordine, aggiunte.
+
+- **Inventor**: i pulsanti cambiano da soli tra parte, lamiera, schizzo, schizzo 3D, assieme, tavola e
+  presentazione. Con Inventor aperto si può cercare e aggiungere qualsiasi suo comando.
+  I comandi che la tua versione di Inventor non ha restano nascosti sul telefono.
+- **Altri programmi**: aprili, scegli *Aggiungi programma…* e associa a ogni pulsante una scorciatoia.
+
+**Wi-Fi:** attivalo nella scheda *Opzioni*, poi collega una volta il telefono con il cavo. Da quel
+momento, senza cavo, il telefono raggiunge il PC sulla stessa rete. Il cavo ha sempre la precedenza.
+
+**Avvio con Windows:** si attiva nella scheda *Opzioni*.
 
 **Sul telefono:**
 
@@ -65,8 +82,11 @@ il telefono lo segnala.
 
 ## Sicurezza
 
-Il server ascolta solo su `127.0.0.1`, quindi non è raggiungibile dalla rete, e accetta
-comandi solo da telefoni abbinati. Dal menu dell'icona si possono revocare gli abbinamenti.
+Il programma accetta comandi solo da telefoni abbinati, e ci si può abbinare solo tramite il cavo.
+Nella scheda *Opzioni* si possono revocare gli abbinamenti.
+
+Di norma ascolta solo su `127.0.0.1`, quindi non è raggiungibile dalla rete. Attivando il Wi-Fi apre
+la porta 38918 con un collegamento cifrato; il telefono accetta solo il certificato di quel PC.
 
 ## Compilazione
 

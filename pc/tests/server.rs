@@ -1,6 +1,6 @@
 use dashboard_pc::desktop::{Action, Desktop, IconStore, Snapshot};
 use dashboard_pc::pairing::Pairing;
-use dashboard_pc::protocol::{ClientMessage, FavoriteInfo, ServerMessage, WindowInfo, VERSION};
+use dashboard_pc::protocol::{ClientMessage, FavoriteInfo, PanelButton, PanelInfo, ServerMessage, WindowInfo, VERSION};
 use dashboard_pc::server::Server;
 use dashboard_pc::settings::{Favorite, Settings};
 use futures_util::{SinkExt, StreamExt};
@@ -33,6 +33,10 @@ impl Desktop for FakeDesktop {
     }
     fn open(&self, favorite: &str, new_window: bool) -> Result<(), String> {
         self.opened.lock().unwrap().push((favorite.into(), new_window));
+        Ok(())
+    }
+    fn press(&self, button: &str) -> Result<(), String> {
+        self.opened.lock().unwrap().push((button.into(), false));
         Ok(())
     }
 }
@@ -68,7 +72,9 @@ async fn start(name: &str) -> Fixture {
     let icon = icons.insert(b"png");
     let favorite =
         FavoriteInfo { id: "Excel".into(), name: "Excel".into(), icon: Some(icon.clone()), open: false, active: false };
-    let snapshot = Snapshot { favorites: vec![favorite], windows: vec![window(1, &icon), window(2, &icon)], ..Default::default() };
+    let button = PanelButton { id: "a/b/0".into(), label: "Linea".into(), icon: "M0 0".into() };
+    let panel = PanelInfo { title: "Inventor".into(), hint: None, buttons: vec![button] };
+    let snapshot = Snapshot { panel: Some(panel), favorites: vec![favorite], windows: vec![window(1, &icon), window(2, &icon)], ..Default::default() };
     let codes = Arc::new(Mutex::new(Vec::new()));
     let sink = codes.clone();
     let server = Arc::new(Server {
@@ -79,6 +85,7 @@ async fn start(name: &str) -> Fixture {
         show_code: Box::new(move |c| sink.lock().unwrap().push(c)),
         connected: Default::default(),
         revoked: watch::Sender::new(()),
+        wifi: watch::Sender::new(None),
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
@@ -86,19 +93,31 @@ async fn start(name: &str) -> Fixture {
     Fixture { server, url, codes, path }
 }
 
-struct Phone(WebSocketStream<MaybeTlsStream<TcpStream>>);
+struct Phone(WebSocketStream<MaybeTlsStream<TcpStream>>, bool);
 
 impl Phone {
     async fn connect(f: &Fixture, token: Option<String>) -> Self {
-        let mut phone = Phone(tokio_tungstenite::connect_async(&f.url).await.unwrap().0);
+        let mut phone = Phone(tokio_tungstenite::connect_async(&f.url).await.unwrap().0, false);
         phone.send(ClientMessage::Hello { version: VERSION, device: "Tel".into(), token }).await;
         phone
     }
     async fn send(&mut self, m: ClientMessage) {
         self.0.send(Message::text(serde_json::to_string(&m).unwrap())).await.unwrap();
     }
+    /// Ignora i messaggi sul Wi-Fi, che arrivano in un momento qualsiasi.
+    fn without_wifi(self) -> Self {
+        Phone(self.0, true)
+    }
     /// `None` quando la connessione si chiude.
     async fn recv(&mut self) -> Option<ServerMessage> {
+        loop {
+            let message = self.recv_any().await;
+            if !(self.1 && matches!(message, Some(ServerMessage::Wifi { .. }))) {
+                return message;
+            }
+        }
+    }
+    async fn recv_any(&mut self) -> Option<ServerMessage> {
         loop {
             match tokio::time::timeout(Duration::from_secs(5), self.0.next()).await.expect("nessuna risposta") {
                 Some(Ok(Message::Text(t))) => return Some(serde_json::from_str(&t).unwrap()),
@@ -108,7 +127,14 @@ impl Phone {
         }
     }
     async fn skip_initial_state(&mut self) {
-        while !matches!(self.recv().await.unwrap(), ServerMessage::Windows { .. }) {}
+        let (mut panel, mut wifi) = (false, false);
+        while !(panel && wifi) {
+            match self.recv().await.unwrap() {
+                ServerMessage::Panel { .. } => panel = true,
+                ServerMessage::Wifi { .. } => wifi = true,
+                _ => {}
+            }
+        }
     }
 }
 
@@ -126,12 +152,14 @@ async fn pairs_then_reconnects_with_token() {
 
     let mut phone = Phone::connect(&f, Some(token)).await;
     assert_eq!(phone.recv().await, Some(ServerMessage::Ready { pc_name: "PC".into() }));
+    let mut phone = phone.without_wifi();
     assert_eq!(phone.recv().await, Some(ServerMessage::Status { locked: false, away: false }));
     // Preferita e finestre condividono l'icona, che viene inviata una volta sola.
     assert!(matches!(phone.recv().await, Some(ServerMessage::Icon { .. })));
     assert!(matches!(phone.recv().await, Some(ServerMessage::Favorites { .. })));
     let Some(ServerMessage::Windows { items }) = phone.recv().await else { panic!() };
     assert_eq!(items.len(), 2);
+    assert!(matches!(phone.recv().await, Some(ServerMessage::Panel { panel: Some(_) })));
 
     f.server.forget_devices().unwrap();
     assert_eq!(phone.recv().await, None, "la revoca deve chiudere la connessione");
@@ -164,12 +192,17 @@ async fn forwards_commands_and_updates() {
     phone.send(ClientMessage::Open { id: "Excel".into(), new_window: true }).await;
     phone.send(ClientMessage::Open { id: "cmd.exe".into(), new_window: false }).await;
     assert!(matches!(phone.recv().await, Some(ServerMessage::Error { .. })));
-    assert_eq!(*f.server.desktop.opened.lock().unwrap(), [("Excel".to_owned(), true)]);
+    phone.send(ClientMessage::Press { id: "a/b/0".into() }).await;
+    phone.send(ClientMessage::Press { id: "a/b/1".into() }).await;
+    assert!(matches!(phone.recv().await, Some(ServerMessage::Error { .. })));
+    let calls = [("Excel".to_owned(), true), ("a/b/0".to_owned(), false)];
+    assert_eq!(*f.server.desktop.opened.lock().unwrap(), calls);
 
     f.server.desktop.state.send_replace(Arc::new(Snapshot { locked: true, away: true, ..Default::default() }));
     assert_eq!(phone.recv().await, Some(ServerMessage::Status { locked: true, away: true }));
     assert_eq!(phone.recv().await, Some(ServerMessage::Favorites { items: vec![] }));
     assert_eq!(phone.recv().await, Some(ServerMessage::Windows { items: vec![] }));
+    assert_eq!(phone.recv().await, Some(ServerMessage::Panel { panel: None }));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -179,7 +212,7 @@ async fn refuses_browsers_and_old_versions() {
     request.headers_mut().insert("origin", "https://example.com".parse().unwrap());
     assert!(tokio_tungstenite::connect_async(request).await.is_err());
 
-    let mut phone = Phone(tokio_tungstenite::connect_async(&f.url).await.unwrap().0);
+    let mut phone = Phone(tokio_tungstenite::connect_async(&f.url).await.unwrap().0, false);
     phone.send(ClientMessage::Hello { version: 999, device: "Tel".into(), token: None }).await;
     assert_eq!(phone.recv().await, Some(ServerMessage::Incompatible { version: VERSION }));
 }
@@ -195,4 +228,85 @@ fn favorites_survive_restart_without_duplicates() {
     settings.set_favorites(vec![favorite("b"), favorite("a"), favorite("b")]).unwrap();
     assert_eq!(Settings::load(path.clone()).unwrap().favorites(), [favorite("b"), favorite("a")]);
     std::fs::remove_file(path).unwrap();
+}
+
+#[allow(deprecated)] // Vedi src/wifi.rs.
+fn provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
+/// Accetta solo il certificato con l'impronta attesa, come fa l'app Android.
+#[derive(Debug)]
+struct Pinned(String);
+
+impl rustls::client::danger::ServerCertVerifier for Pinned {
+    fn verify_server_cert(
+        &self,
+        certificate: &rustls::pki_types::CertificateDer<'_>,
+        _: &[rustls::pki_types::CertificateDer<'_>],
+        _: &rustls::pki_types::ServerName<'_>,
+        _: &[u8],
+        _: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        use sha2::{Digest, Sha256};
+        let found: String = Sha256::digest(certificate).iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(found, self.0);
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        certificate: &rustls::pki_types::CertificateDer<'_>,
+        signature: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        let algorithms = provider().signature_verification_algorithms;
+        rustls::crypto::verify_tls12_signature(message, certificate, signature, &algorithms)
+    }
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &rustls::pki_types::CertificateDer<'_>,
+        signature: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        let algorithms = provider().signature_verification_algorithms;
+        rustls::crypto::verify_tls13_signature(message, certificate, signature, &algorithms)
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        provider().signature_verification_algorithms.supported_schemes()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wifi_is_encrypted_and_only_for_paired_phones() {
+    let f = start("wifi").await;
+    let token = f.server.settings.add_device("Tel").unwrap();
+    tokio::spawn(dashboard_pc::wifi::run(f.server.clone(), f.server.settings.clone(), 0));
+    let mut info = f.server.wifi.subscribe();
+    assert!(info.borrow().is_none(), "di norma è spento");
+    f.server.settings.set_wifi(true).unwrap();
+    let wifi = info.wait_for(Option::is_some).await.unwrap().clone().unwrap();
+
+    let connect = async |token: Option<String>| {
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(Pinned(wifi.fingerprint.clone())))
+            .with_no_client_auth();
+        let tcp = TcpStream::connect(("127.0.0.1", wifi.port)).await.unwrap();
+        let name = "dashboardpc.local".try_into().unwrap();
+        let tls = tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, tcp).await.unwrap();
+        let (mut ws, _) = tokio_tungstenite::client_async("wss://dashboardpc.local", tls).await.unwrap();
+        let hello = ClientMessage::Hello { version: VERSION, device: "Tel".into(), token };
+        ws.send(Message::text(serde_json::to_string(&hello).unwrap())).await.unwrap();
+        let Message::Text(reply) = ws.next().await.unwrap().unwrap() else { panic!() };
+        serde_json::from_str::<ServerMessage>(&reply).unwrap()
+    };
+    assert_eq!(connect(None).await, ServerMessage::Unpaired);
+    assert!(f.codes.lock().unwrap().is_empty(), "via Wi-Fi non si deve poter chiedere un codice");
+    assert!(matches!(connect(Some(token)).await, ServerMessage::Ready { .. }));
+
+    f.server.settings.set_wifi(false).unwrap();
+    info.wait_for(Option::is_none).await.unwrap();
+    assert!(TcpStream::connect(("127.0.0.1", wifi.port)).await.is_err());
 }

@@ -1,27 +1,62 @@
 //! Accesso a Windows: elenco finestre, icone e comandi.
 
+pub mod autostart;
+mod dispatch;
 mod icon;
 mod identity;
+mod inventor;
+mod keyboard;
 pub mod start_menu;
 mod watcher;
 
 use crate::desktop::{Action, Desktop, IconStore, Snapshot};
+use crate::panel::{self, ButtonAction, Command};
 use crate::settings::Settings;
+use serde::Serialize;
+use inventor::Inventor;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use windows::Win32::Foundation::{E_ACCESSDENIED, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, GA_ROOTOWNER, GetAncestor, GetForegroundWindow, GetLastActivePopup, IsIconic, IsWindow,
-    IsWindowVisible, PostMessageW, SC_CLOSE, SC_MINIMIZE, SC_RESTORE, SetForegroundWindow,
-    SwitchToThisWindow, WM_SYSCOMMAND,
+    IsWindowVisible, PostMessageW, PostThreadMessageW, SC_CLOSE, SC_MINIMIZE, SC_RESTORE, SetForegroundWindow,
+    SwitchToThisWindow, WM_APP, WM_SYSCOMMAND,
 };
 
 /// Finestre aperte di ogni app preferita, dalla più recente.
 type FavoriteWindows = Arc<Mutex<HashMap<String, Vec<isize>>>>;
+
+/// Programma aperto a cui si possono associare dei pulsanti.
+#[derive(Debug, Clone, Serialize)]
+pub struct Program {
+    pub exe: String,
+    pub name: String,
+}
+
+type Programs = Arc<Mutex<Vec<Program>>>;
+
+/// Chiede al thread delle finestre di aggiornarsi subito.
+#[derive(Default)]
+pub struct Wake(AtomicU32);
+
+impl Wake {
+    fn register_current_thread(&self) {
+        self.0.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
+    }
+
+    fn wake(&self) {
+        let thread = self.0.load(Ordering::Relaxed);
+        if thread != 0 {
+            let _ = unsafe { PostThreadMessageW(thread, WM_APP, WPARAM(0), LPARAM(0)) };
+        }
+    }
+}
 
 /// Entro questo tempo un secondo tocco non avvia una seconda copia: programmi
 /// come Inventor impiegano parecchio prima di mostrare una finestra.
@@ -33,6 +68,10 @@ pub struct WindowsDesktop {
     icons: Arc<IconStore>,
     favorite_windows: FavoriteWindows,
     launched: Mutex<HashMap<String, Instant>>,
+    programs: Programs,
+    inventor: Arc<Inventor>,
+    settings: Arc<Settings>,
+    wake: Arc<Wake>,
 }
 
 impl WindowsDesktop {
@@ -40,12 +79,35 @@ impl WindowsDesktop {
         let (sender, state) = watch::channel(Arc::default());
         let icons = Arc::new(IconStore::default());
         let favorite_windows = FavoriteWindows::default();
-        let (store, windows) = (icons.clone(), favorite_windows.clone());
+        let programs = Programs::default();
+        let wake = Arc::new(Wake::default());
+        let inventor = Arc::new(Inventor::start(settings.clone(), wake.clone()));
+        let links = watcher::Links {
+            icons: icons.clone(),
+            settings: settings.clone(),
+            favorite_windows: favorite_windows.clone(),
+            programs: programs.clone(),
+            inventor: inventor.clone(),
+            wake: wake.clone(),
+        };
         std::thread::Builder::new()
             .name("finestre".into())
-            .spawn(move || watcher::run(sender, store, settings, windows))
+            .spawn(move || watcher::run(sender, links))
             .expect("avvio del thread delle finestre");
-        Self { state, icons, favorite_windows, launched: Mutex::default() }
+        Self { state, icons, favorite_windows, launched: Mutex::default(), programs, inventor, settings, wake }
+    }
+
+    /// Da chiamare dopo una modifica alle impostazioni.
+    pub fn refresh(&self) {
+        self.wake.wake();
+    }
+
+    pub fn programs(&self) -> Vec<Program> {
+        self.programs.lock().unwrap().clone()
+    }
+
+    pub fn inventor_commands(&self) -> Result<Vec<Command>, String> {
+        self.inventor.commands()
     }
 }
 
@@ -93,6 +155,14 @@ impl Desktop for WindowsDesktop {
             self.launched.lock().unwrap().remove(favorite);
         }
         result
+    }
+
+    fn press(&self, button: &str) -> Result<(), String> {
+        let profiles = self.settings.profiles();
+        match &panel::find_button(&profiles, button).ok_or("Pulsante non più presente")?.action {
+            ButtonAction::Keys { keys } => keyboard::send(&crate::keys::parse(keys)?),
+            ButtonAction::Inventor(command) => self.inventor.execute(command.clone()),
+        }
     }
 }
 

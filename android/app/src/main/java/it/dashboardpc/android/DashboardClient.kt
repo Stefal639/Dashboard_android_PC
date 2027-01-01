@@ -18,6 +18,9 @@ sealed interface Phase {
     data object Connecting : Phase
     data class Pairing(val error: String? = null) : Phase
     data object Ready : Phase
+
+    /** Il PC non riconosce più il telefono: bisogna abbinarlo di nuovo via cavo. */
+    data object NeedsCable : Phase
     data object Incompatible : Phase
 }
 
@@ -28,6 +31,7 @@ data class DashboardState(
     val windows: List<WindowInfo> = emptyList(),
     /** PNG ricevuti, per identificativo. */
     val icons: Map<String, ByteArray> = emptyMap(),
+    val panel: PanelInfo? = null,
     val locked: Boolean = false,
     val away: Boolean = false,
     val notice: Notice? = null,
@@ -36,15 +40,17 @@ data class DashboardState(
 /** Ogni avviso è un oggetto distinto, così lo stesso testo può ricomparire. */
 class Notice(val text: String, val isError: Boolean = true)
 
-interface TokenStore {
+/** Ciò che il telefono ricorda del PC abbinato. */
+interface PairingStore {
     var token: String?
+    var wifi: WifiInfo?
 }
 
 /** Mantiene il collegamento con il PC e ne espone lo stato. */
 class DashboardClient(
-    private val url: String,
+    private val usbUrl: String,
     private val deviceName: String,
-    private val tokens: TokenStore,
+    private val pairing: PairingStore,
     private val retryDelayMs: Long = 1000,
 ) {
     private val http = OkHttpClient.Builder()
@@ -62,7 +68,13 @@ class DashboardClient(
     /** Resta collegato finché la coroutine non viene annullata. */
     suspend fun run() {
         while (true) {
-            session()
+            // Prima il cavo; il Wi-Fi solo se l'abbinamento è già avvenuto.
+            if (!session(http, usbUrl)) {
+                pairing.wifi?.takeIf { pairing.token != null }?.let { wifi ->
+                    val pinned = http.trustingOnly(wifi.fingerprint)
+                    wifi.hosts.any { session(pinned, "wss://$it:${wifi.port}") }
+                }
+            }
             delay(retryDelayMs)
         }
     }
@@ -82,11 +94,13 @@ class DashboardClient(
     fun clearNotice(notice: Notice) =
         _state.update { if (it.notice === notice) it.copy(notice = null) else it }
 
-    private suspend fun session() {
+    /** Una connessione, dall'inizio alla fine. Vero se il PC ha risposto. */
+    private suspend fun session(http: OkHttpClient, url: String): Boolean {
+        var answered = false
         val incoming = Channel<ServerMessage>(Channel.UNLIMITED)
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                val hello = ClientMessage.Hello(PROTOCOL_VERSION, deviceName, tokens.token)
+                val hello = ClientMessage.Hello(PROTOCOL_VERSION, deviceName, pairing.token)
                 webSocket.send(protocolJson.encodeToString(ClientMessage.serializer(), hello))
             }
 
@@ -107,7 +121,10 @@ class DashboardClient(
         val current = http.newWebSocket(Request.Builder().url(url).build(), listener)
         socket = current
         try {
-            for (message in incoming) handle(message)
+            for (message in incoming) {
+                answered = true
+                handle(message)
+            }
         } finally {
             socket = null
             current.cancel()
@@ -118,17 +135,24 @@ class DashboardClient(
                 DashboardState(phase = phase)
             }
         }
+        return answered
     }
 
     private fun handle(message: ServerMessage) {
-        if (message is ServerMessage.Paired) tokens.token = message.token
+        when (message) {
+            is ServerMessage.Paired -> pairing.token = message.token
+            is ServerMessage.Wifi -> pairing.wifi = message.info
+            else -> {}
+        }
         _state.update {
             when (message) {
                 is ServerMessage.Incompatible -> it.copy(phase = Phase.Incompatible)
                 ServerMessage.PairRequired ->
                     if (it.phase is Phase.Pairing) it else it.copy(phase = Phase.Pairing())
                 is ServerMessage.PairFailed -> it.copy(phase = Phase.Pairing(message.message))
-                is ServerMessage.Paired -> it
+                ServerMessage.Unpaired -> it.copy(phase = Phase.NeedsCable)
+                is ServerMessage.Paired, is ServerMessage.Wifi -> it
+                is ServerMessage.Panel -> it.copy(panel = message.panel)
                 is ServerMessage.Ready -> it.copy(phase = Phase.Ready, pcName = message.pcName)
                 is ServerMessage.Icon ->
                     it.copy(icons = it.icons + (message.id to Base64.getDecoder().decode(message.png)))

@@ -5,13 +5,15 @@ use crate::log;
 use crate::pairing::{Outcome, Pairing};
 use crate::protocol::{ClientMessage, ServerMessage, VERSION};
 use crate::settings::Settings;
+use crate::wifi::WifiInfo;
 use anyhow::{bail, Result};
 use futures_util::{SinkExt, StreamExt};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::time::{interval, timeout, Instant};
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -36,9 +38,14 @@ pub struct Server<D> {
     pub connected: AtomicUsize,
     /// Cambia quando gli abbinamenti vengono revocati: chiude le connessioni.
     pub revoked: watch::Sender<()>,
+    /// Dati per il collegamento Wi-Fi, se attivo.
+    pub wifi: watch::Sender<Option<WifiInfo>>,
 }
 
-type Socket = WebSocketStream<TcpStream>;
+pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
+
+type Socket<S> = WebSocketStream<S>;
 
 impl<D: Desktop> Server<D> {
     pub async fn run(self: Arc<Self>, listener: TcpListener) {
@@ -46,11 +53,8 @@ impl<D: Desktop> Server<D> {
             match listener.accept().await {
                 Ok((stream, _)) => {
                     let server = self.clone();
-                    tokio::spawn(async move {
-                        if let Err(e) = server.serve(stream).await {
-                            log!("connessione chiusa: {e}");
-                        }
-                    });
+                    let _ = stream.set_nodelay(true);
+                    tokio::spawn(async move { server.handle_connection(stream, true).await });
                 }
                 Err(e) => {
                     log!("accept: {e}");
@@ -66,8 +70,14 @@ impl<D: Desktop> Server<D> {
         Ok(())
     }
 
-    async fn serve(&self, stream: TcpStream) -> Result<()> {
-        stream.set_nodelay(true)?;
+    /// `local` indica una connessione dal cavo, l'unica da cui ci si può abbinare.
+    pub async fn handle_connection(&self, stream: impl Stream, local: bool) {
+        if let Err(e) = self.serve(stream, local).await {
+            log!("connessione chiusa: {e}");
+        }
+    }
+
+    async fn serve(&self, stream: impl Stream, local: bool) -> Result<()> {
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_MESSAGE))
             .max_frame_size(Some(MAX_MESSAGE));
@@ -76,7 +86,7 @@ impl<D: Desktop> Server<D> {
         let mut ws = timeout(HANDSHAKE_LIMIT, accept).await??;
 
         let mut revoked = self.revoked.subscribe();
-        let Some(device) = self.authenticate(&mut ws).await? else { return Ok(()) };
+        let Some(device) = self.authenticate(&mut ws, local).await? else { return Ok(()) };
         log!("telefono collegato: {device}");
         self.connected.fetch_add(1, Ordering::Relaxed);
         let result = tokio::select! {
@@ -89,7 +99,7 @@ impl<D: Desktop> Server<D> {
     }
 
     /// Restituisce il nome del telefono, o `None` se si è scollegato prima.
-    async fn authenticate(&self, ws: &mut Socket) -> Result<Option<String>> {
+    async fn authenticate(&self, ws: &mut Socket<impl Stream>, local: bool) -> Result<Option<String>> {
         let Some(hello) = timeout(HANDSHAKE_LIMIT, receive(ws)).await?? else { return Ok(None) };
         let ClientMessage::Hello { version, device, token } = hello else {
             bail!("il primo messaggio non è hello");
@@ -100,6 +110,11 @@ impl<D: Desktop> Server<D> {
         }
         if token.is_some_and(|t| self.settings.is_paired(&t)) {
             return Ok(Some(device));
+        }
+
+        if !local {
+            send(ws, &ServerMessage::Unpaired).await?;
+            return Ok(None);
         }
 
         self.request_code();
@@ -138,10 +153,12 @@ impl<D: Desktop> Server<D> {
         }
     }
 
-    async fn session(&self, ws: &mut Socket) -> Result<()> {
+    async fn session(&self, ws: &mut Socket<impl Stream>) -> Result<()> {
         send(ws, &ServerMessage::Ready { pc_name: self.pc_name.clone() }).await?;
         let mut updates = self.desktop.snapshot();
         updates.mark_changed();
+        let mut wifi = self.wifi.subscribe();
+        wifi.mark_changed();
         let mut last: Option<Arc<Snapshot>> = None;
         let mut sent_icons = HashSet::new();
         let mut ping = interval(PING_EVERY);
@@ -154,6 +171,11 @@ impl<D: Desktop> Server<D> {
                     let new = updates.borrow_and_update().clone();
                     self.push(ws, last.as_deref(), &new, &mut sent_icons).await?;
                     last = Some(new);
+                }
+                changed = wifi.changed() => {
+                    changed?;
+                    let info = wifi.borrow_and_update().clone();
+                    send(ws, &ServerMessage::Wifi { info }).await?;
                 }
                 message = ws.next() => {
                     let Some(message) = message else { return Ok(()) };
@@ -176,7 +198,7 @@ impl<D: Desktop> Server<D> {
 
     async fn push(
         &self,
-        ws: &mut Socket,
+        ws: &mut Socket<impl Stream>,
         old: Option<&Snapshot>,
         new: &Snapshot,
         sent_icons: &mut HashSet<String>,
@@ -200,10 +222,13 @@ impl<D: Desktop> Server<D> {
         if old.is_none_or(|o| o.windows != new.windows) {
             send(ws, &ServerMessage::Windows { items: new.windows.clone() }).await?;
         }
+        if old.is_none_or(|o| o.panel != new.panel) {
+            send(ws, &ServerMessage::Panel { panel: new.panel.clone() }).await?;
+        }
         Ok(())
     }
 
-    async fn handle(&self, ws: &mut Socket, message: ClientMessage) -> Result<()> {
+    async fn handle(&self, ws: &mut Socket<impl Stream>, message: ClientMessage) -> Result<()> {
         let snapshot = self.desktop.snapshot().borrow().clone();
         let result = if snapshot.locked {
             Err("Il PC è bloccato".to_owned())
@@ -218,6 +243,14 @@ impl<D: Desktop> Server<D> {
                         self.desktop.open(id, *new_window)
                     } else {
                         Err("App non più presente tra le preferite".into())
+                    }
+                }
+                ClientMessage::Press { id } => {
+                    // Il pannello può essere cambiato mentre l'utente toccava.
+                    if snapshot.panel.iter().flat_map(|p| &p.buttons).any(|b| b.id == *id) {
+                        self.desktop.press(id)
+                    } else {
+                        Err("Il programma attivo è cambiato".into())
                     }
                 }
                 ClientMessage::Hello { .. } | ClientMessage::Pair { .. } => Ok(()),
@@ -251,11 +284,11 @@ fn refuse_browsers(request: &Request, response: Response) -> Result<Response, Er
     Ok(response)
 }
 
-async fn send(ws: &mut Socket, message: &ServerMessage) -> Result<()> {
+async fn send(ws: &mut Socket<impl Stream>, message: &ServerMessage) -> Result<()> {
     Ok(ws.send(Message::text(serde_json::to_string(message)?)).await?)
 }
 
-async fn receive(ws: &mut Socket) -> Result<Option<ClientMessage>> {
+async fn receive(ws: &mut Socket<impl Stream>) -> Result<Option<ClientMessage>> {
     while let Some(message) = ws.next().await {
         match message? {
             Message::Text(text) => return Ok(Some(serde_json::from_str(&text)?)),

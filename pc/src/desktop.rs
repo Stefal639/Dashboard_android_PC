@@ -1,6 +1,6 @@
 //! Interfaccia tra il server e il sistema operativo.
 
-use crate::protocol::{FavoriteInfo, WindowInfo};
+use crate::protocol::{FavoriteInfo, PanelInfo, WindowInfo};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
@@ -17,6 +17,7 @@ pub enum Action {
 pub struct Snapshot {
     pub favorites: Vec<FavoriteInfo>,
     pub windows: Vec<WindowInfo>,
+    pub panel: Option<PanelInfo>,
     pub locked: bool,
     /// Nessuno sta usando il PC: il telefono può oscurare lo schermo.
     pub away: bool,
@@ -51,6 +52,8 @@ pub trait Desktop: Send + Sync + 'static {
     fn perform(&self, action: Action, window: i64) -> Result<(), String>;
     /// Passa all'app preferita se è aperta, altrimenti (o se `new_window`) la avvia.
     fn open(&self, favorite: &str, new_window: bool) -> Result<(), String>;
+    /// Preme un pulsante del pannello.
+    fn press(&self, button: &str) -> Result<(), String>;
 }
 
 /// Una finestra vista da [`windows_of`].

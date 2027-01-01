@@ -4,27 +4,99 @@
   <meta charset="utf-8">
   <title>DashboardPC</title>
   <link rel="stylesheet" href="style.css">
+  <script src="common.js" defer></script>
+  <script src="apps.js" defer></script>
+  <script src="functions.js" defer></script>
   <script src="main.js" defer></script>
 </head>
 <body>
   <header>
-    <h1>App sulla dashboard</h1>
+    <nav role="tablist" aria-label="Sezioni">
+      <button role="tab" id="tab-apps" aria-controls="page-apps" aria-selected="true">App preferite</button>
+      <button role="tab" id="tab-functions" aria-controls="page-functions" aria-selected="false">Funzioni</button>
+      <button role="tab" id="tab-options" aria-controls="page-options" aria-selected="false">Opzioni</button>
+    </nav>
     <p id="status" role="status"></p>
   </header>
   <p id="error" role="alert" hidden></p>
-  <main>
+
+  <main id="page-apps" role="tabpanel" aria-labelledby="tab-apps">
     <section aria-labelledby="chosen-title">
       <h2 id="chosen-title">Sul telefono</h2>
       <p class="hint">Trascina per cambiare l'ordine, oppure usa Alt + freccia su o giù.</p>
-      <ol id="chosen"></ol>
+      <ol id="chosen" class="list"></ol>
       <p id="empty" class="empty" hidden>Nessuna app scelta. Aggiungile dall'elenco accanto.</p>
     </section>
     <section aria-labelledby="all-title">
       <h2 id="all-title">App installate</h2>
       <input id="search" type="search" placeholder="Cerca un'app" aria-label="Cerca un'app" autocomplete="off" spellcheck="false">
-      <ul id="all"></ul>
+      <ul id="all" class="list"></ul>
       <p id="none" class="empty">Caricamento…</p>
     </section>
   </main>
+
+  <main id="page-functions" role="tabpanel" aria-labelledby="tab-functions" hidden>
+    <section aria-labelledby="buttons-title">
+      <div class="row">
+        <h2 id="buttons-title">Pulsanti di</h2>
+        <select id="profile" aria-label="Programma"></select>
+        <select id="context" aria-label="Ambiente"></select>
+      </div>
+      <p class="hint">Compaiono sul telefono quando il programma è in primo piano.</p>
+      <ol id="buttons" class="list"></ol>
+      <p id="no-buttons" class="empty" hidden>Nessun pulsante. Aggiungili dal riquadro accanto.</p>
+      <div class="row">
+        <button id="reset">Ripristina predefiniti</button>
+        <button id="remove-profile">Elimina programma</button>
+      </div>
+    </section>
+    <section id="inventor-panel" aria-labelledby="commands-title">
+      <h2 id="commands-title">Comandi di Inventor</h2>
+      <input id="command-search" type="search" placeholder="Cerca un comando, per esempio estrusione" aria-label="Cerca un comando" autocomplete="off" spellcheck="false">
+      <ul id="commands" class="list"></ul>
+      <p id="commands-note" class="empty"></p>
+    </section>
+    <section id="keys-panel" aria-labelledby="keys-title" hidden>
+      <h2 id="keys-title">Nuovo pulsante</h2>
+      <form id="key-form">
+        <label>Nome <input id="key-label" required maxlength="40" autocomplete="off"></label>
+        <label>Scorciatoia <input id="key-keys" required readonly placeholder="Clicca qui e premi i tasti"></label>
+        <button type="submit">Aggiungi pulsante</button>
+      </form>
+    </section>
+  </main>
+
+  <main id="page-options" role="tabpanel" aria-labelledby="tab-options" hidden>
+    <section>
+      <label class="option">
+        <input type="checkbox" id="autostart">
+        <span><b>Avvia insieme a Windows</b><small>Parte in background, con l'icona vicino all'orologio.</small></span>
+      </label>
+      <label class="option">
+        <input type="checkbox" id="wifi">
+        <span><b>Collegamento Wi-Fi</b>
+          <small>Permette di usare il telefono senza cavo, sulla stessa rete del PC. Il collegamento è cifrato.
+            Dopo averlo attivato collega una volta il telefono con il cavo, così impara come raggiungere il PC.
+            Se Windows chiede il permesso per la rete, consenti l'accesso sulle reti private.</small>
+          <small id="wifi-address"></small></span>
+      </label>
+      <div class="option">
+        <span><b>Telefoni abbinati</b><small>Per usare di nuovo un telefono dovrai ridigitare il codice.</small></span>
+        <button id="forget">Dimentica tutti</button>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="program-dialog" aria-labelledby="program-title">
+    <h2 id="program-title">Scegli un programma aperto</h2>
+    <p class="hint">Se non compare nell'elenco, aprilo e riprova.</p>
+    <ul id="programs" class="list"></ul>
+    <form method="dialog"><button>Annulla</button></form>
+  </dialog>
+  <dialog id="icon-dialog" aria-labelledby="icon-title">
+    <h2 id="icon-title">Scegli un'icona</h2>
+    <div id="icons"></div>
+    <form method="dialog"><button>Annulla</button></form>
+  </dialog>
 </body>
 </html>

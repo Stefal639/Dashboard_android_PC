@@ -1,17 +1,27 @@
-//! Dati salvati sul PC: telefoni abbinati e app preferite.
+//! Dati salvati sul PC: telefoni abbinati, preferite, pulsanti e opzioni.
 
+use crate::panel::{ButtonAction, Profile, inventor_profile};
+use crate::wifi::Identity;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use tokio::sync::watch;
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Data {
     #[serde(default)]
     devices: Vec<Device>,
     #[serde(default)]
     favorites: Vec<Favorite>,
+    /// Assente finché l'utente non modifica i pulsanti predefiniti.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profiles: Option<Vec<Profile>>,
+    #[serde(default)]
+    wifi: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity: Option<Identity>,
 }
 
 /// App scelta dall'utente per la dashboard.
@@ -22,7 +32,7 @@ pub struct Favorite {
     pub name: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Device {
     name: String,
     /// Del token si conserva solo l'impronta.
@@ -32,6 +42,7 @@ struct Device {
 pub struct Settings {
     path: PathBuf,
     data: Mutex<Data>,
+    wifi: watch::Sender<bool>,
 }
 
 impl Settings {
@@ -43,7 +54,7 @@ impl Settings {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Data::default(),
             Err(e) => return Err(e).with_context(|| format!("lettura di {}", path.display())),
         };
-        Ok(Self { path, data: Mutex::new(data) })
+        Ok(Self { path, wifi: watch::Sender::new(data.wifi), data: Mutex::new(data) })
     }
 
     pub fn is_paired(&self, token: &str) -> bool {
@@ -56,19 +67,13 @@ impl Settings {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("numeri casuali: {e}"))?;
         let token = hex(&bytes);
-        let mut data = self.data.lock().unwrap();
-        data.devices.push(Device { name: name.chars().take(80).collect(), token_hash: hash(&token) });
-        if let Err(e) = self.save(&data) {
-            data.devices.pop();
-            return Err(e);
-        }
+        let device = Device { name: name.chars().take(80).collect(), token_hash: hash(&token) };
+        self.update(|data| data.devices.push(device))?;
         Ok(token)
     }
 
     pub fn forget_devices(&self) -> Result<()> {
-        let mut data = self.data.lock().unwrap();
-        data.devices.clear();
-        self.save(&data)
+        self.update(|data| data.devices.clear())
     }
 
     pub fn favorites(&self) -> Vec<Favorite> {
@@ -78,19 +83,58 @@ impl Settings {
     pub fn set_favorites(&self, mut favorites: Vec<Favorite>) -> Result<()> {
         let mut seen = std::collections::HashSet::new();
         favorites.retain(|f| seen.insert(f.id.clone()));
-        let mut data = self.data.lock().unwrap();
-        let old = std::mem::replace(&mut data.favorites, favorites);
-        if let Err(e) = self.save(&data) {
-            data.favorites = old;
-            return Err(e);
+        self.update(|data| data.favorites = favorites)
+    }
+
+    pub fn profiles(&self) -> Vec<Profile> {
+        self.data.lock().unwrap().profiles.clone().unwrap_or_else(|| vec![inventor_profile()])
+    }
+
+    pub fn set_profiles(&self, profiles: Vec<Profile>) -> Result<()> {
+        for button in profiles.iter().flat_map(|p| &p.contexts).flat_map(|c| &c.buttons) {
+            if let ButtonAction::Keys { keys } = &button.action {
+                crate::keys::parse(keys).map_err(anyhow::Error::msg)?;
+            }
         }
+        self.update(|data| data.profiles = Some(profiles))
+    }
+
+    /// Se il collegamento Wi-Fi è attivo, con notifica dei cambiamenti.
+    pub fn wifi(&self) -> watch::Receiver<bool> {
+        self.wifi.subscribe()
+    }
+
+    pub fn set_wifi(&self, enabled: bool) -> Result<()> {
+        self.update(|data| data.wifi = enabled)?;
+        self.wifi.send_replace(enabled);
         Ok(())
     }
 
-    fn save(&self, data: &Data) -> Result<()> {
+    /// Il certificato di questo PC, creato la prima volta che serve.
+    pub fn identity(&self, create: impl FnOnce() -> Result<Identity>) -> Result<Identity> {
+        if let Some(identity) = self.data.lock().unwrap().identity.clone() {
+            return Ok(identity);
+        }
+        let identity = create()?;
+        self.update(|data| data.identity = Some(identity.clone()))?;
+        Ok(identity)
+    }
+
+    /// La cartella dei dati del programma.
+    pub fn dir(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new("."))
+    }
+
+    /// Applica una modifica solo se si riesce anche a salvarla.
+    fn update(&self, change: impl FnOnce(&mut Data)) -> Result<()> {
+        let mut data = self.data.lock().unwrap();
+        let mut new = data.clone();
+        change(&mut new);
         let tmp = self.path.with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(data)?)?;
-        std::fs::rename(&tmp, &self.path).context("salvataggio delle impostazioni")
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&new)?)?;
+        std::fs::rename(&tmp, &self.path).context("salvataggio delle impostazioni")?;
+        *data = new;
+        Ok(())
     }
 }
 

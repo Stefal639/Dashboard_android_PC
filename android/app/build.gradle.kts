@@ -13,8 +13,8 @@ android {
         applicationId = "it.dashboardpc.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 4
+        versionName = "0.4.0"
     }
     signingConfigs {
         // Chiave di sviluppo condivisa nel repository (non è un segreto): senza,
@@ -48,6 +48,7 @@ dependencies {
     testImplementation(platform("androidx.compose:compose-bom:2025.10.00"))
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
     testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("org.robolectric:robolectric:4.16")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

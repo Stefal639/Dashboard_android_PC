@@ -3,11 +3,14 @@
 
 pub mod adb;
 pub mod desktop;
+pub mod keys;
 pub mod log;
 pub mod pairing;
+pub mod panel;
 pub mod protocol;
 pub mod server;
 pub mod settings;
+pub mod wifi;
 #[cfg(windows)]
 pub mod win;
 

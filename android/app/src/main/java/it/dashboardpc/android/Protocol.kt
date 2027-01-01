@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /** Messaggi scambiati con il PC. Il corrispondente Rust è in `protocol.rs`. */
-const val PROTOCOL_VERSION = 2
+const val PROTOCOL_VERSION = 3
 
 val protocolJson = Json {
     ignoreUnknownKeys = true
@@ -38,6 +38,11 @@ sealed interface ClientMessage {
     @Serializable
     @SerialName("open")
     data class Open(val id: String, @SerialName("new_window") val newWindow: Boolean) : ClientMessage
+
+    /** Preme un pulsante del pannello del programma attivo. */
+    @Serializable
+    @SerialName("press")
+    data class Press(val id: String) : ClientMessage
 }
 
 @Serializable
@@ -49,6 +54,11 @@ sealed interface ServerMessage {
     @Serializable
     @SerialName("pair_required")
     data object PairRequired : ServerMessage
+
+    /** Via Wi-Fi non ci si può abbinare: serve il cavo. */
+    @Serializable
+    @SerialName("unpaired")
+    data object Unpaired : ServerMessage
 
     @Serializable
     @SerialName("pair_failed")
@@ -73,6 +83,14 @@ sealed interface ServerMessage {
     @Serializable
     @SerialName("windows")
     data class Windows(val items: List<WindowInfo>) : ServerMessage
+
+    @Serializable
+    @SerialName("panel")
+    data class Panel(val panel: PanelInfo? = null) : ServerMessage
+
+    @Serializable
+    @SerialName("wifi")
+    data class Wifi(val info: WifiInfo? = null) : ServerMessage
 
     @Serializable
     @SerialName("status")
@@ -100,4 +118,29 @@ data class FavoriteInfo(
     val icon: String? = null,
     val open: Boolean,
     val active: Boolean,
+)
+
+/** Pulsanti per il programma in primo piano sul PC. */
+@Serializable
+data class PanelInfo(
+    val title: String,
+    val hint: String? = null,
+    val buttons: List<PanelButton>,
+)
+
+@Serializable
+data class PanelButton(
+    val id: String,
+    val label: String,
+    /** Tracciato SVG in un riquadro 24×24. */
+    val icon: String,
+)
+
+/** Come raggiungere il PC senza cavo. */
+@Serializable
+data class WifiInfo(
+    val hosts: List<String>,
+    val port: Int,
+    /** SHA-256 del certificato del PC, in esadecimale. */
+    val fingerprint: String,
 )

@@ -1,9 +1,10 @@
 //! Messaggi scambiati con il telefono: JSON su WebSocket.
 //! Il corrispondente Android è in `Protocol.kt`.
 
+use crate::wifi::WifiInfo;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -32,6 +33,10 @@ pub enum ClientMessage {
         /// Apre comunque una nuova finestra.
         new_window: bool,
     },
+    /// Preme un pulsante del pannello dedicato al programma attivo.
+    Press {
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -40,12 +45,17 @@ pub enum ServerMessage {
     /// Le versioni dei due programmi non sono compatibili.
     Incompatible { version: u32 },
     PairRequired,
+    /// Via Wi-Fi non ci si abbina: serve prima il cavo.
+    Unpaired,
     PairFailed { message: String },
     Paired { token: String },
     Ready { pc_name: String },
     Icon { id: String, png: String },
     Favorites { items: Vec<FavoriteInfo> },
     Windows { items: Vec<WindowInfo> },
+    Panel { panel: Option<PanelInfo> },
+    /// Come collegarsi senza cavo; `None` se il Wi-Fi è disattivato.
+    Wifi { info: Option<WifiInfo> },
     Status { locked: bool, away: bool },
     Error { message: String },
 }
@@ -69,4 +79,21 @@ pub struct FavoriteInfo {
     /// Ha almeno una finestra aperta.
     pub open: bool,
     pub active: bool,
+}
+
+/// Pulsanti per il programma in primo piano.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct PanelInfo {
+    pub title: String,
+    /// Messaggio da mostrare se i pulsanti non sono disponibili.
+    pub hint: Option<String>,
+    pub buttons: Vec<PanelButton>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct PanelButton {
+    pub id: String,
+    pub label: String,
+    /// Tracciato SVG in un riquadro 24×24.
+    pub icon: String,
 }

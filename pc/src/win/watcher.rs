@@ -5,10 +5,12 @@
 //! così i pulsanti sul telefono non si spostano sotto il dito.
 
 use super::identity::{self, Identity};
-use super::{FavoriteWindows, icon, start_menu};
+use super::inventor::Inventor;
+use super::{FavoriteWindows, Program, Programs, Wake, icon, start_menu};
 use crate::desktop::{Candidate, IconStore, Snapshot, windows_of};
 use crate::log;
-use crate::protocol::{FavoriteInfo, WindowInfo};
+use crate::panel::{self, ButtonAction, INVENTOR_EXE};
+use crate::protocol::{FavoriteInfo, PanelButton, PanelInfo, WindowInfo};
 use crate::settings::Settings;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -37,12 +39,18 @@ thread_local! {
     static PENDING_TIMER: Cell<usize> = const { Cell::new(0) };
 }
 
-pub fn run(
-    sender: watch::Sender<Arc<Snapshot>>,
-    icons: Arc<IconStore>,
-    settings: Arc<Settings>,
-    favorite_windows: FavoriteWindows,
-) {
+/// Dati condivisi con il resto del programma.
+pub struct Links {
+    pub icons: Arc<IconStore>,
+    pub settings: Arc<Settings>,
+    pub favorite_windows: FavoriteWindows,
+    pub programs: Programs,
+    pub inventor: Arc<Inventor>,
+    pub wake: Arc<Wake>,
+}
+
+pub fn run(sender: watch::Sender<Arc<Snapshot>>, links: Links) {
+    links.wake.register_current_thread();
     unsafe {
         if let Err(e) = CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok() {
             log!("COM: {e}");
@@ -62,14 +70,8 @@ pub fn run(
         }
         SetTimer(None, 0, REFRESH_MS, None);
 
-        let mut watcher = Watcher {
-            order: Vec::new(),
-            apps: HashMap::new(),
-            shortcuts: HashMap::new(),
-            icons,
-            settings,
-            favorite_windows,
-        };
+        let mut watcher =
+            Watcher { order: Vec::new(), apps: HashMap::new(), shortcuts: HashMap::new(), links };
         loop {
             let new = watcher.snapshot();
             sender.send_if_modified(|old| {
@@ -86,11 +88,11 @@ pub fn run(
     }
 }
 
-/// Smista i messaggi finché non scade un timer; `false` se il thread deve finire.
+/// Smista i messaggi finché non scade un timer o arriva un [`Wake`]; `false` se il thread deve finire.
 unsafe fn wait_for_timer() -> bool {
     let mut message = MSG::default();
     while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
-        if message.hwnd.is_invalid() && message.message == WM_TIMER {
+        if message.hwnd.is_invalid() && matches!(message.message, WM_TIMER | WM_APP) {
             let pending = PENDING_TIMER.get();
             if pending != 0 {
                 let _ = unsafe { KillTimer(None, pending) };
@@ -133,9 +135,7 @@ struct Watcher {
     order: Vec<isize>,
     apps: HashMap<Identity, App>,
     shortcuts: HashMap<String, Shortcut>,
-    icons: Arc<IconStore>,
-    settings: Arc<Settings>,
-    favorite_windows: FavoriteWindows,
+    links: Links,
 }
 
 impl Watcher {
@@ -143,6 +143,7 @@ impl Watcher {
         let locked = is_locked();
         let away = locked || idle_time() > AWAY_AFTER;
         if locked {
+            self.links.inventor.set_foreground(false);
             // A PC bloccato i titoli delle finestre non devono restare visibili.
             return Snapshot { locked, away, ..Default::default() };
         }
@@ -198,11 +199,12 @@ impl Watcher {
             .collect();
         let mut favorite_windows = HashMap::new();
         let favorites = self
+            .links
             .settings
             .favorites()
             .into_iter()
             .map(|favorite| {
-                let shortcut = shortcut(&mut self.shortcuts, &self.icons, &favorite.id);
+                let shortcut = shortcut(&mut self.shortcuts, &self.links.icons, &favorite.id);
                 let windows = windows_of(&favorite.id, shortcut.exe.as_deref(), &candidates);
                 let info = FavoriteInfo {
                     icon: shortcut.icon.clone(),
@@ -215,8 +217,60 @@ impl Watcher {
                 info
             })
             .collect();
-        *self.favorite_windows.lock().unwrap() = favorite_windows;
-        Snapshot { favorites, windows, locked, away }
+        *self.links.favorite_windows.lock().unwrap() = favorite_windows;
+        *self.links.programs.lock().unwrap() = self.programs(&identities);
+        let panel = identities.get(&(active.0 as isize)).and_then(exe_name).and_then(|exe| self.panel(&exe));
+        Snapshot { favorites, windows, panel, locked, away }
+    }
+
+    /// I programmi aperti per cui si possono creare pulsanti.
+    fn programs(&self, identities: &HashMap<isize, Identity>) -> Vec<Program> {
+        let mut programs: Vec<Program> = Vec::new();
+        for window in &self.order {
+            let identity = &identities[window];
+            // Contenitore comune a tutte le app dello Store: non ne identifica una.
+            let exe = exe_name(identity).filter(|e| e != "applicationframehost.exe");
+            if let Some(exe) = exe.filter(|e| programs.iter().all(|p| p.exe != *e)) {
+                programs.push(Program { name: self.apps[identity].name.clone(), exe });
+            }
+        }
+        programs
+    }
+
+    fn panel(&self, exe: &str) -> Option<PanelInfo> {
+        let is_inventor = exe == INVENTOR_EXE;
+        let inventor = &self.links.inventor;
+        inventor.set_foreground(is_inventor);
+        let profile = self.links.settings.profiles().into_iter().find(|p| p.exe == exe)?;
+        let mut hint = None;
+        let context = if is_inventor {
+            let state = inventor.state();
+            hint = state.problem;
+            state.context.and_then(|id| profile.contexts.iter().find(|c| c.id == id))
+        } else {
+            profile.contexts.first()
+        };
+        let Some(context) = context else {
+            let hint = hint.or_else(|| Some("Nessun pulsante per questo ambiente".into()));
+            return Some(PanelInfo { title: profile.name, hint, buttons: Vec::new() });
+        };
+        let buttons = context
+            .buttons
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| !matches!(&b.action, ButtonAction::Inventor(c) if !inventor.is_available(c)))
+            .map(|(i, b)| PanelButton {
+                id: panel::button_id(&profile, context, i),
+                label: b.label.clone(),
+                icon: panel::icon_path(&b.icon).or(panel::icon_path("star")).unwrap_or_default().into(),
+            })
+            .collect();
+        let title = if context.name.is_empty() {
+            profile.name.clone()
+        } else {
+            format!("{} – {}", profile.name, context.name)
+        };
+        Some(PanelInfo { title, hint, buttons })
     }
 
     /// Ricava nome e icona dell'app la prima volta che la si incontra.
@@ -230,11 +284,16 @@ impl Watcher {
                 .shell_item()
                 .and_then(|item| icon::from_shell_item(&item))
                 .or_else(|| icon::from_window(hwnd))
-                .map(|png| self.icons.insert(&png)),
+                .map(|png| self.links.icons.insert(&png)),
             in_start_menu: identity.start_menu_item().is_some(),
         };
         self.apps.insert(identity.clone(), app);
     }
+}
+
+fn exe_name(identity: &Identity) -> Option<String> {
+    let path = std::path::Path::new(identity.exe.as_deref()?);
+    Some(path.file_name()?.to_string_lossy().to_lowercase())
 }
 
 fn hwnd(window: isize) -> HWND {

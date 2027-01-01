@@ -4,11 +4,12 @@ use anyhow::{Context, Result};
 use base64::Engine;
 use dashboard_pc::adb::{self, UsbStatus};
 use dashboard_pc::pairing::Pairing;
+use dashboard_pc::panel::{self, Command, INVENTOR_EXE, Profile};
 use dashboard_pc::server::Server;
 use dashboard_pc::settings::{Favorite, Settings};
-use dashboard_pc::win::WindowsDesktop;
+use dashboard_pc::win::{Program, WindowsDesktop, autostart};
 use dashboard_pc::win::start_menu::{self, StartApp};
-use dashboard_pc::{PORT, log};
+use dashboard_pc::{PORT, log, wifi};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -47,7 +48,20 @@ pub fn run() -> Result<()> {
     tauri::Builder::default()
         // Avviare di nuovo il programma apre la configurazione di quello già attivo.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| open_settings(app)))
-        .invoke_handler(tauri::generate_handler![get_state, list_apps, app_icon, set_favorites])
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            list_apps,
+            app_icon,
+            set_favorites,
+            get_profiles,
+            set_profiles,
+            new_profile,
+            open_programs,
+            inventor_commands,
+            set_autostart,
+            set_wifi,
+            forget_devices,
+        ])
         .setup(|app| {
             if let Err(e) = setup(app.handle()) {
                 crate::fail(&e);
@@ -71,7 +85,7 @@ fn setup(app: &AppHandle) -> Result<()> {
     log!("avvio, versione {}", env!("CARGO_PKG_VERSION"));
 
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-    // Solo 127.0.0.1: dalla rete il programma non è raggiungibile.
+    // Solo 127.0.0.1: per la rete c'è il collegamento cifrato di `wifi`, se attivato.
     let listener = runtime
         .block_on(TcpListener::bind(("127.0.0.1", PORT)))
         .with_context(|| format!("la porta {PORT} è occupata da un altro programma"))?;
@@ -86,14 +100,16 @@ fn setup(app: &AppHandle) -> Result<()> {
         show_code: Box::new(show_code),
         connected: AtomicUsize::new(0),
         revoked: watch::Sender::new(()),
+        wifi: watch::Sender::new(None),
     });
     let usb = Arc::new(watch::Sender::new(UsbStatus::default()));
     runtime.spawn(server.clone().run(listener));
     runtime.spawn(adb::run(PORT, usb.clone()));
+    runtime.spawn(wifi::run(server.clone(), server.settings.clone(), wifi::PORT));
     app.manage(Backend { server, usb, _runtime: runtime });
 
     create_tray(app)?;
-    if first_run {
+    if first_run && !std::env::args().any(|a| a == autostart::ARGUMENT) {
         open_settings(app);
     }
     Ok(())
@@ -202,6 +218,10 @@ struct StateView {
     connected: bool,
     code: Option<String>,
     favorites: Vec<Favorite>,
+    autostart: bool,
+    wifi: bool,
+    /// Indirizzo del PC nella rete, quando il Wi-Fi è attivo.
+    wifi_address: Option<String>,
 }
 
 #[tauri::command]
@@ -212,6 +232,9 @@ fn get_state(backend: State<Backend>) -> StateView {
         connected: backend.connected(),
         code: backend.server.pairing.current_code(),
         favorites: backend.server.settings.favorites(),
+        autostart: autostart::is_enabled(),
+        wifi: *backend.server.settings.wifi().borrow(),
+        wifi_address: backend.server.wifi.borrow().as_ref().and_then(|w| w.hosts.first().cloned()),
     }
 }
 
@@ -227,7 +250,56 @@ fn app_icon(id: String) -> Option<String> {
 
 #[tauri::command]
 fn set_favorites(backend: State<Backend>, favorites: Vec<Favorite>) -> Result<(), String> {
-    backend.server.settings.set_favorites(favorites).map_err(|e| format!("{e:#}"))
+    backend.server.settings.set_favorites(favorites).map_err(text)?;
+    backend.server.desktop.refresh();
+    Ok(())
+}
+
+#[tauri::command]
+fn get_profiles(backend: State<Backend>) -> Vec<Profile> {
+    backend.server.settings.profiles()
+}
+
+#[tauri::command]
+fn set_profiles(backend: State<Backend>, profiles: Vec<Profile>) -> Result<(), String> {
+    backend.server.settings.set_profiles(profiles).map_err(text)?;
+    backend.server.desktop.refresh();
+    Ok(())
+}
+
+/// Il profilo con cui cominciare, o a cui tornare con "Ripristina".
+#[tauri::command]
+fn new_profile(name: String, exe: String) -> Profile {
+    if exe == INVENTOR_EXE { panel::inventor_profile() } else { panel::keyboard_profile(&name, &exe) }
+}
+
+#[tauri::command]
+fn open_programs(backend: State<Backend>) -> Vec<Program> {
+    backend.server.desktop.programs()
+}
+
+#[tauri::command(async)]
+fn inventor_commands(backend: State<Backend>) -> Result<Vec<Command>, String> {
+    backend.server.desktop.inventor_commands()
+}
+
+#[tauri::command]
+fn set_autostart(enabled: bool) -> Result<(), String> {
+    autostart::set(enabled)
+}
+
+#[tauri::command]
+fn set_wifi(backend: State<Backend>, enabled: bool) -> Result<(), String> {
+    backend.server.settings.set_wifi(enabled).map_err(text)
+}
+
+#[tauri::command]
+fn forget_devices(backend: State<Backend>) -> Result<(), String> {
+    backend.server.forget_devices().map_err(text)
+}
+
+fn text(e: anyhow::Error) -> String {
+    format!("{e:#}")
 }
 
 fn describe(connected: bool, usb: &UsbStatus) -> String {

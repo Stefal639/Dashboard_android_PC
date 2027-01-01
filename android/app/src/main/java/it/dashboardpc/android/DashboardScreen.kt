@@ -1,6 +1,7 @@
 package it.dashboardpc.android
 
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,9 +45,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -86,7 +95,11 @@ fun DashboardApp(
                 when (val phase = state.phase) {
                     Phase.Connecting -> Message(
                         "In attesa del PC…",
-                        "Collega il cavo USB e avvia DashboardPC su Windows.",
+                        "Avvia DashboardPC su Windows e collega il cavo USB, oppure attiva il Wi-Fi.",
+                    )
+                    Phase.NeedsCable -> Message(
+                        "Telefono non abbinato",
+                        "Collega il cavo USB per abbinarlo di nuovo al PC.",
                     )
                     Phase.Incompatible -> Message(
                         "Versioni diverse",
@@ -176,6 +189,10 @@ private fun ReadyScreen(
         Message("${state.pcName} è bloccato", "Sblocca il PC per usare la dashboard.")
         return
     }
+    state.panel?.let { panel ->
+        PanelScreen(state, panel, send, open)
+        return
+    }
     Column(Modifier.fillMaxSize()) {
         if (state.favorites.isNotEmpty()) {
             SectionTitle("PREFERITE")
@@ -200,6 +217,166 @@ private fun ReadyScreen(
     }
 }
 
+/** Le funzioni del programma attivo al centro; il resto si riduce ai bordi. */
+@Composable
+private fun PanelScreen(
+    state: DashboardState,
+    panel: PanelInfo,
+    send: (ClientMessage) -> Unit,
+    open: (FavoriteInfo, Boolean) -> Unit,
+) {
+    val haptics = LocalHapticFeedback.current
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (state.favorites.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(state.favorites, key = { it.id }) { favorite ->
+                    FavoriteTile(
+                        favorite = favorite,
+                        png = favorite.icon?.let(state.icons::get),
+                        compact = true,
+                        onClick = { open(favorite, false) },
+                        onLongClick = { open(favorite, true) },
+                    )
+                }
+            }
+        }
+        Column(Modifier.weight(1f).fillMaxWidth()) {
+            SectionTitle(panel.title.uppercase())
+            if (panel.hint != null) {
+                Text(panel.hint, Modifier.padding(4.dp), color = TextSecondary, fontSize = 16.sp)
+            }
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 104.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(panel.buttons, key = { it.id }) { button ->
+                    FunctionTile(button) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        send(ClientMessage.Press(button.id))
+                    }
+                }
+            }
+        }
+        WindowStrip(state, send)
+    }
+}
+
+@Composable
+private fun FunctionTile(button: PanelButton, onClick: () -> Unit) {
+    val path = remember(button.icon) {
+        runCatching { PathParser().parsePathString(button.icon).toPath() }.getOrDefault(Path())
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .height(78.dp)
+            .clip(TileShape)
+            .background(Tile)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Canvas(Modifier.size(34.dp)) {
+            scale(size.width / 24f, pivot = Offset.Zero) {
+                drawPath(
+                    path,
+                    Accent,
+                    style = Stroke(1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+            }
+        }
+        Text(
+            button.label,
+            color = TextPrimary,
+            fontSize = 13.sp,
+            lineHeight = 15.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** Le finestre aperte in una sola riga. */
+@Composable
+private fun WindowStrip(state: DashboardState, send: (ClientMessage) -> Unit) {
+    val menu = rememberWindowMenu()
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(state.windows, key = { it.id }) { window ->
+            if (menu.window == window.id) {
+                Row(Modifier.height(48.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    WindowActions(window, menu, send, Modifier.width(108.dp).fillMaxHeight())
+                }
+            } else {
+                Row(
+                    Modifier
+                        .height(48.dp)
+                        .widthIn(max = 190.dp)
+                        .clip(TileShape)
+                        .background(if (window.active) TileActive else Tile)
+                        .combinedClickable(
+                            onClick = { menu.window = null; send(ClientMessage.Activate(window.id)) },
+                            onLongClick = { menu.window = window.id },
+                        )
+                        .padding(horizontal = 12.dp)
+                        .alpha(if (window.minimized) 0.55f else 1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val name = window.app.ifEmpty { window.title }
+                    AppIcon(window.icon?.let(state.icons::get), name, 26.dp)
+                    Text(
+                        window.title,
+                        color = TextPrimary,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** La finestra di cui si stanno mostrando le azioni; si chiude da solo. */
+private class WindowMenu {
+    var window by mutableStateOf<Long?>(null)
+}
+
+@Composable
+private fun rememberWindowMenu(): WindowMenu {
+    val menu = remember { WindowMenu() }
+    LaunchedEffect(menu.window) {
+        if (menu.window != null) {
+            delay(TILE_MENU_MS)
+            menu.window = null
+        }
+    }
+    return menu
+}
+
+/**
+ * Le azioni sostituiscono il riquadro invece di aprire un popup: un popup
+ * sarebbe una finestra separata e farebbe ricomparire le barre di sistema.
+ */
+@Composable
+private fun WindowActions(
+    window: WindowInfo,
+    menu: WindowMenu,
+    send: (ClientMessage) -> Unit,
+    modifier: Modifier,
+) {
+    ActionButton("Minimizza", Tile, modifier) {
+        send(ClientMessage.Minimize(window.id))
+        menu.window = null
+    }
+    ActionButton("Chiudi", Danger, modifier) {
+        send(ClientMessage.Close(window.id))
+        menu.window = null
+    }
+}
+
 @Composable
 private fun SectionTitle(text: String) = Text(
     text,
@@ -214,14 +391,15 @@ private fun SectionTitle(text: String) = Text(
 private fun FavoriteTile(
     favorite: FavoriteInfo,
     png: ByteArray?,
+    compact: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
     Column(
         Modifier
-            .width(96.dp)
-            .height(92.dp)
+            .width(if (compact) 64.dp else 96.dp)
+            .height(if (compact) 60.dp else 92.dp)
             .clip(TileShape)
             .background(if (favorite.active) TileActive else Tile)
             .combinedClickable(
@@ -229,6 +407,7 @@ private fun FavoriteTile(
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onClick()
                 },
+                onClickLabel = favorite.name,
                 onLongClickLabel = "Nuova finestra",
                 onLongClick = onLongClick,
             )
@@ -236,15 +415,17 @@ private fun FavoriteTile(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        AppIcon(png, favorite.name, 42.dp)
-        Text(
-            favorite.name,
-            color = TextPrimary,
-            fontSize = 12.sp,
-            lineHeight = 14.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        AppIcon(png, favorite.name, if (compact) 36.dp else 42.dp)
+        if (!compact) {
+            Text(
+                favorite.name,
+                color = TextPrimary,
+                fontSize = 12.sp,
+                lineHeight = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         // Come nella barra di Windows: una lineetta sotto le app aperte.
         Box(
             Modifier
@@ -275,30 +456,26 @@ private fun AppIcon(png: ByteArray?, name: String, size: Dp) {
 
 @Composable
 private fun WindowGrid(state: DashboardState, send: (ClientMessage) -> Unit) {
-    var menuFor by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(menuFor) {
-        if (menuFor != null) {
-            delay(TILE_MENU_MS)
-            menuFor = null
-        }
-    }
+    val menu = rememberWindowMenu()
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 148.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         items(state.windows, key = { it.id }) { window ->
-            if (menuFor == window.id) {
-                TileMenu(
-                    minimize = { send(ClientMessage.Minimize(window.id)); menuFor = null },
-                    close = { send(ClientMessage.Close(window.id)); menuFor = null },
-                )
+            if (menu.window == window.id) {
+                Column(
+                    Modifier.fillMaxWidth().height(TileHeight),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    WindowActions(window, menu, send, Modifier.weight(1f).fillMaxWidth())
+                }
             } else {
                 WindowTile(
                     window = window,
                     png = window.icon?.let(state.icons::get),
-                    onClick = { menuFor = null; send(ClientMessage.Activate(window.id)) },
-                    onLongClick = { menuFor = window.id },
+                    onClick = { menu.window = null; send(ClientMessage.Activate(window.id)) },
+                    onLongClick = { menu.window = window.id },
                 )
             }
         }
@@ -352,21 +529,6 @@ private fun WindowTile(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-    }
-}
-
-/**
- * Sostituisce il riquadro invece di aprire un popup: un popup sarebbe una
- * finestra separata e farebbe ricomparire le barre di sistema.
- */
-@Composable
-private fun TileMenu(minimize: () -> Unit, close: () -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().height(TileHeight),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        ActionButton("Minimizza", Tile, Modifier.weight(1f).fillMaxWidth(), minimize)
-        ActionButton("Chiudi", Danger, Modifier.weight(1f).fillMaxWidth(), close)
     }
 }
 

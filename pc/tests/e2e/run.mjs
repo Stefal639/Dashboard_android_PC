@@ -1,9 +1,10 @@
 // Prova completa su Windows: avvia DashboardPC.exe, sceglie un'app dalla finestra
 // di configurazione e la comanda come farebbe il telefono.
 // Uso: node run.mjs <DashboardPC.exe compilato con --features e2e>
+// Scrive nel registro di sistema: pensato per le macchine temporanee della CI.
 import assert from "node:assert/strict";
-import { execSync, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { execFileSync, execSync, spawn } from "node:child_process";
+import { copyFileSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
@@ -37,6 +38,23 @@ const settingsPage = () =>
     return page;
   });
 
+/** Prepara il finto Inventor e un finto editor che mostra i tasti ricevuti. */
+function buildFakePrograms() {
+  const inventor = join(appData, "Inventor.exe");
+  const editor = join(appData, "Editor.exe");
+  const csc = join(process.env.WINDIR, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
+  const source = join(import.meta.dirname, "FakeProgram.cs");
+  execFileSync(csc, ["/nologo", "/target:winexe", `/out:${inventor}`, source], { stdio: "inherit" });
+  copyFileSync(inventor, editor);
+  const clsid = "{B6B5DC40-96E3-11D2-B774-0060B0F159EF}";
+  for (const [key, value] of [["Inventor.Application\\CLSID", clsid], [`CLSID\\${clsid}`, "Prova"]]) {
+    execFileSync("reg", ["add", `HKLM\\Software\\Classes\\${key}`, "/ve", "/d", value, "/f"]);
+  }
+  return { inventor, editor };
+}
+
+const fakes = buildFakePrograms();
+const children = [];
 const app = spawn(exe, [], { env, stdio: "inherit" });
 try {
   // Al primo avvio la configurazione si apre da sola.
@@ -66,7 +84,7 @@ try {
   });
   const send = (message) => phone.send(JSON.stringify(message));
   await new Promise((r) => phone.once("open", r));
-  send({ type: "hello", version: 2, device: "prova", token: null });
+  send({ type: "hello", version: 3, device: "prova", token: null });
   const code = await until("codice", async () =>
     (await page.locator("#status").textContent()).match(/(\d{3}) (\d{3})/)?.slice(1).join(""),
   );
@@ -97,9 +115,76 @@ try {
   send({ type: "open", id: "inesistente", new_window: false });
   await until("rifiuto delle app non scelte", () => last.error);
 
+  // --- Inventor: i pulsanti seguono l'ambiente ---
+  const start = async (path, title) => {
+    children.push(spawn(path));
+    const opened = await until(title, () => last.windows.items.find((w) => w.title === title));
+    send({ type: "activate", id: opened.id });
+    await until(`${title} attivo`, () => last.windows.items.find((w) => w.id === opened.id)?.active);
+    return () => last.windows.items.find((w) => w.id === opened.id)?.title;
+  };
+  const labels = () => last.panel?.panel?.buttons.map((b) => b.label) ?? [];
+  const press = async (label) => {
+    const button = await until(label, () => last.panel?.panel?.buttons.find((b) => b.label === label));
+    send({ type: "press", id: button.id });
+  };
+  const inventorTitle = await start(fakes.inventor, "Inventor");
+  await until("pannello della parte", () => last.panel?.panel?.title === "Inventor – Parte");
+  await until("comandi inesistenti nascosti", () => !labels().includes("Foro"));
+  assert.deepEqual(labels(), ["Nuovo schizzo", "Estrudi"]);
+  await press("Estrudi");
+  await until("estrusione", () => inventorTitle() === "ESTRUSIONE");
+  await press("Nuovo schizzo");
+  await until("pannello dello schizzo", () => last.panel.panel.title === "Inventor – Schizzo");
+  await press("Linea");
+  await until("linea", () => inventorTitle() === "LINEA");
+
+  await page.click("#tab-functions");
+  await page.locator("#commands li").first().waitFor();
+  assert.equal(await page.locator("#commands li").count(), 4);
+  await press("Fine schizzo");
+  await until("ritorno alla parte", () => last.panel.panel.title === "Inventor – Parte");
+
+  // --- Un altro programma, con scorciatoie ---
+  const editorTitle = await start(fakes.editor, "Editor");
+  await until("nessun pannello", () => last.panel.panel === null);
+  await page.selectOption("#profile", "add");
+  await page.locator("#programs li").filter({ hasText: "Editor" }).getByRole("button").click();
+  await page.fill("#key-label", "Prova tasti");
+  await page.click("#key-keys");
+  await page.keyboard.press("Control+Shift+KeyL");
+  await page.click("#key-form button");
+  await press("Prova tasti");
+  await until("scorciatoia ricevuta", () => editorTitle() === "TASTI L, Shift, Control");
+
+  // --- Opzioni ---
+  const autostart = () => {
+    const key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    return execSync(`reg query ${key} /v DashboardPC 2>nul || ver>nul`, { encoding: "utf8" });
+  };
+  await page.click("#tab-options");
+  await page.check("#autostart");
+  await until("avvio con Windows", () => autostart().includes(`DashboardPC.exe" --background`));
+  await page.uncheck("#autostart");
+  await until("avvio disattivato", () => !autostart().includes("DashboardPC.exe"));
+
+  assert.equal(last.wifi.info, null);
+  await page.check("#wifi");
+  const wifi = await until("dati del Wi-Fi", () => last.wifi.info);
+  const wireless = new WebSocket(`wss://${wifi.hosts[0]}:${wifi.port}`, { rejectUnauthorized: false });
+  await new Promise((resolve, reject) => wireless.once("open", resolve).once("error", reject));
+  const found256 = wireless._socket.getPeerCertificate().fingerprint256.replaceAll(":", "").toLowerCase();
+  assert.equal(found256, wifi.fingerprint);
+  const answer = new Promise((r) => wireless.once("message", (data) => r(JSON.parse(data))));
+  wireless.send(JSON.stringify({ type: "hello", version: 3, device: "prova", token: last.paired.token }));
+  assert.equal((await answer).type, "ready");
+  wireless.close();
+
   // Chiudere la finestra non chiude il programma; riavviarlo la riapre.
-  await page.close();
-  await sleep(1500);
+  const closed = execSync(`powershell -Command "(Get-Process -Id ${app.pid}).CloseMainWindow()"`, { encoding: "utf8" });
+  assert.equal(closed.trim(), "True");
+  await until("finestra chiusa", () => page.isClosed());
+  await sleep(1000);
   assert.equal(app.exitCode, null, "il programma si è chiuso insieme alla finestra");
   const second = spawn(exe, [], { env, stdio: "inherit" });
   page = await settingsPage();
@@ -127,9 +212,9 @@ try {
       { encoding: "utf8" },
     ),
   );
-  app.kill();
+  for (const child of [app, ...children]) child.kill();
   process.exit(1);
 } finally {
-  app.kill();
+  for (const child of [app, ...children]) child.kill();
 }
 process.exit(0);
