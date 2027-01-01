@@ -9,7 +9,7 @@ jobs:
       - run: cargo test --locked --target x86_64-pc-windows-msvc --test windows_media --no-run
       - run: |
           function Prova($nome) {
-            $esiti = 1..20 | % { $o = cargo test --locked --target x86_64-pc-windows-msvc --test windows_media 2>&1 | Out-String; if ($o -match "finished in ([\d.]+)s\s*$|test result: (\w+)") { ($o | Select-String "test result: (\w+).*finished in ([\d.]+)s").Matches[0].Groups[1,2].Value -join ":" } }
+            $esiti = 1..60 | % { $o = cargo test --locked --target x86_64-pc-windows-msvc --test windows_media 2>&1 | Out-String; if ($o -match "finished in ([\d.]+)s\s*$|test result: (\w+)") { ($o | Select-String "test result: (\w+).*finished in ([\d.]+)s").Matches[0].Groups[1,2].Value -join ":" } }
             echo "ESITI $nome $esiti"
           }
           Prova "lettore-separato"
