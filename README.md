@@ -53,7 +53,7 @@ li mostra al centro. Si personalizzano nella scheda *Funzioni*: nome, icona, ord
 - **Altri programmi**: aprili, scegli *Aggiungi programma…* e associa a ogni pulsante una scorciatoia.
 
 **Wi-Fi:** attivalo nella scheda *Opzioni*, poi collega una volta il telefono con il cavo. Da quel
-momento, senza cavo, il telefono raggiunge il PC sulla stessa rete. Il cavo ha sempre la precedenza.
+momento, senza cavo, il telefono raggiunge il PC sulla stessa rete. Se ci sono entrambi si collega con il cavo.
 
 **Avvio con Windows:** si attiva nella scheda *Opzioni*.
 

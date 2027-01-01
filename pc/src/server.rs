@@ -90,7 +90,7 @@ impl<D: Desktop> Server<D> {
         log!("telefono collegato: {device}");
         self.connected.fetch_add(1, Ordering::Relaxed);
         let result = tokio::select! {
-            r = self.session(&mut ws) => r,
+            r = self.session(&mut ws, local) => r,
             _ = revoked.changed() => ws.close(None).await.map_err(Into::into),
         };
         self.connected.fetch_sub(1, Ordering::Relaxed);
@@ -153,7 +153,7 @@ impl<D: Desktop> Server<D> {
         }
     }
 
-    async fn session(&self, ws: &mut Socket<impl Stream>) -> Result<()> {
+    async fn session(&self, ws: &mut Socket<impl Stream>, local: bool) -> Result<()> {
         send(ws, &ServerMessage::Ready { pc_name: self.pc_name.clone() }).await?;
         let mut updates = self.desktop.snapshot();
         updates.mark_changed();
@@ -175,7 +175,11 @@ impl<D: Desktop> Server<D> {
                 changed = wifi.changed() => {
                     changed?;
                     let info = wifi.borrow_and_update().clone();
+                    let disabled = info.is_none();
                     send(ws, &ServerMessage::Wifi { info }).await?;
+                    if disabled && !local {
+                        return Ok(()); // Wi-Fi appena disattivato.
+                    }
                 }
                 message = ws.next() => {
                     let Some(message) = message else { return Ok(()) };

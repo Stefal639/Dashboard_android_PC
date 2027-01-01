@@ -300,13 +300,16 @@ async fn wifi_is_encrypted_and_only_for_paired_phones() {
         let hello = ClientMessage::Hello { version: VERSION, device: "Tel".into(), token };
         ws.send(Message::text(serde_json::to_string(&hello).unwrap())).await.unwrap();
         let Message::Text(reply) = ws.next().await.unwrap().unwrap() else { panic!() };
-        serde_json::from_str::<ServerMessage>(&reply).unwrap()
+        (serde_json::from_str::<ServerMessage>(&reply).unwrap(), ws)
     };
-    assert_eq!(connect(None).await, ServerMessage::Unpaired);
+    assert_eq!(connect(None).await.0, ServerMessage::Unpaired);
     assert!(f.codes.lock().unwrap().is_empty(), "via Wi-Fi non si deve poter chiedere un codice");
-    assert!(matches!(connect(Some(token)).await, ServerMessage::Ready { .. }));
+    let (reply, mut phone) = connect(Some(token)).await;
+    assert!(matches!(reply, ServerMessage::Ready { .. }));
 
     f.server.settings.set_wifi(false).unwrap();
     info.wait_for(Option::is_none).await.unwrap();
+    let closed = async { while let Some(Ok(_)) = phone.next().await {} };
+    tokio::time::timeout(Duration::from_secs(5), closed).await.expect("il telefono resta collegato");
     assert!(TcpStream::connect(("127.0.0.1", wifi.port)).await.is_err());
 }
