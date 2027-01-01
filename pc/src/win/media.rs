@@ -149,7 +149,14 @@ impl Worker {
         let cover = if same && self.track_since.elapsed() > COVER_SETTLES {
             old.cover.clone()
         } else {
-            properties.Thumbnail().and_then(|t| read_image(&t)).ok()
+            let cover = properties.Thumbnail().and_then(|t| read_image(&t));
+            if let Err(e) = &cover
+                && !same
+                && !e.code().is_ok()
+            {
+                log!("copertina non leggibile: {e}");
+            }
+            cover.ok()
         };
         Ok((track, cover))
     }

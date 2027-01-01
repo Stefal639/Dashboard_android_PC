@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, Ref, Result, factory, w};
 
-const COVER: &[u8] = b"copertina finta";
+const COVER: &[u8] = include_bytes!("../icons/icon.png");
 
 /// Un lettore che annota i pulsanti premuti e li esegue.
 fn player(pressed: Arc<Mutex<Vec<Button>>>) -> Result<()> {
@@ -52,6 +52,7 @@ fn player(pressed: Arc<Mutex<Vec<Button>>>) -> Result<()> {
         writer.WriteBytes(COVER)?;
         writer.StoreAsync()?.join()?;
         writer.DetachStream()?;
+        stream.Seek(0)?;
         let display = controls.DisplayUpdater()?;
         display.SetType(MediaPlaybackType::Music)?;
         display.MusicProperties()?.SetTitle(&HSTRING::from("Brano di prova"))?;
@@ -89,10 +90,10 @@ fn shows_and_controls_the_current_track() {
         s.track.as_ref().is_some_and(|t| t.title == "Brano di prova" && t.artist == "Artista" && t.playing)
     });
     wait(&desktop, "copertina non trovata", |s| s.cover.is_some());
-    use base64::Engine;
-    let expected = base64::engine::general_purpose::STANDARD.encode(COVER);
     let snapshot = desktop.snapshot().borrow().clone();
-    assert_eq!(snapshot.cover.as_deref(), Some(expected.as_str()));
+    // Windows può ricodificare l'immagine: basta che sia ancora un PNG o un JPEG.
+    let cover = snapshot.cover.as_ref().unwrap();
+    assert!(cover.starts_with("iVBORw0KGgo") || cover.starts_with("/9j/"), "{}", &cover[..40.min(cover.len())]);
     let track = snapshot.track.as_ref().unwrap();
     assert!(track.can_next && !track.can_previous);
 
