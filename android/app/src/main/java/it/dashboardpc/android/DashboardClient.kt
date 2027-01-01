@@ -32,6 +32,10 @@ data class DashboardState(
     /** PNG ricevuti, per identificativo. */
     val icons: Map<String, ByteArray> = emptyMap(),
     val panel: PanelInfo? = null,
+    val track: MediaInfo? = null,
+    /** Immagine della copertina. */
+    val cover: ByteArray? = null,
+    val volume: VolumeInfo? = null,
     val locked: Boolean = false,
     val away: Boolean = false,
     val notice: Notice? = null,
@@ -153,6 +157,10 @@ class DashboardClient(
                 ServerMessage.Unpaired -> it.copy(phase = Phase.NeedsCable)
                 is ServerMessage.Paired, is ServerMessage.Wifi -> it
                 is ServerMessage.Panel -> it.copy(panel = message.panel)
+                is ServerMessage.Media -> it.copy(track = message.track)
+                is ServerMessage.Cover ->
+                    it.copy(cover = message.image?.let(Base64.getDecoder()::decode))
+                is ServerMessage.Volume -> it.copy(volume = message.volume)
                 is ServerMessage.Ready -> it.copy(phase = Phase.Ready, pcName = message.pcName)
                 is ServerMessage.Icon ->
                     it.copy(icons = it.icons + (message.id to Base64.getDecoder().decode(message.png)))

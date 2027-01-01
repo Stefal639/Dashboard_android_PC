@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /** Messaggi scambiati con il PC. Il corrispondente Rust è in `protocol.rs`. */
-const val PROTOCOL_VERSION = 3
+const val PROTOCOL_VERSION = 4
 
 val protocolJson = Json {
     ignoreUnknownKeys = true
@@ -43,6 +43,19 @@ sealed interface ClientMessage {
     @Serializable
     @SerialName("press")
     data class Press(val id: String) : ClientMessage
+
+    @Serializable
+    @SerialName("media")
+    data class Media(val action: MediaAction) : ClientMessage
+
+    /** Volume generale, da 0 a 100. */
+    @Serializable
+    @SerialName("volume")
+    data class Volume(val level: Int) : ClientMessage
+
+    @Serializable
+    @SerialName("mute")
+    data class Mute(val muted: Boolean) : ClientMessage
 }
 
 @Serializable
@@ -87,6 +100,21 @@ sealed interface ServerMessage {
     @Serializable
     @SerialName("panel")
     data class Panel(val panel: PanelInfo? = null) : ServerMessage
+
+    /** Il brano in riproduzione, se sul PC c'è un lettore aperto. */
+    @Serializable
+    @SerialName("media")
+    data class Media(val track: MediaInfo? = null) : ServerMessage
+
+    /** Copertina del brano, in base64. */
+    @Serializable
+    @SerialName("cover")
+    data class Cover(val image: String? = null) : ServerMessage
+
+    /** `null` se il PC non ha un dispositivo audio. */
+    @Serializable
+    @SerialName("volume")
+    data class Volume(val volume: VolumeInfo? = null) : ServerMessage
 
     @Serializable
     @SerialName("wifi")
@@ -144,3 +172,27 @@ data class WifiInfo(
     /** SHA-256 del certificato del PC, in esadecimale. */
     val fingerprint: String,
 )
+
+@Serializable
+enum class MediaAction {
+    @SerialName("previous")
+    Previous,
+
+    @SerialName("toggle")
+    Toggle,
+
+    @SerialName("next")
+    Next,
+}
+
+@Serializable
+data class MediaInfo(
+    val title: String,
+    val artist: String,
+    val playing: Boolean,
+    @SerialName("can_previous") val canPrevious: Boolean,
+    @SerialName("can_next") val canNext: Boolean,
+)
+
+@Serializable
+data class VolumeInfo(val level: Int, val muted: Boolean)

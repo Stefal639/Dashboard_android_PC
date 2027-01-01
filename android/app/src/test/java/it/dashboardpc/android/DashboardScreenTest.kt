@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -18,6 +19,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 /** Oltre a verificare i tocchi, salva gli screenshot in `build/screenshots`. */
@@ -105,6 +107,47 @@ class DashboardScreenTest {
         val expected =
             listOf(ClientMessage.Press("Cerchio"), ClientMessage.Activate(3), ClientMessage.Minimize(1))
         assertEquals(expected, sent)
+    }
+
+    private val playing = ready.copy(
+        track = MediaInfo("Nuvole bianche", "Ludovico Einaudi", playing = true, canPrevious = false, canNext = true),
+        cover = cover(),
+        volume = VolumeInfo(40, muted = false),
+    )
+
+    private fun cover(): ByteArray {
+        val bitmap = Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(0xFF7A4E8A.toInt())
+        return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+    }
+
+    @Test
+    fun controlsTheCurrentTrack() {
+        show(playing)
+        screenshot("musica")
+        compose.onNodeWithContentDescription("Pausa").performClick()
+        compose.onNodeWithContentDescription("Precedente").performClick() // Non disponibile.
+        compose.onNodeWithContentDescription("Successivo").performClick()
+        val expected = listOf(ClientMessage.Media(MediaAction.Toggle), ClientMessage.Media(MediaAction.Next))
+        assertEquals(expected, sent)
+    }
+
+    @Test
+    fun volumeSliderFollowsTheFingerAndClosesItself() {
+        val buttons = listOf(PanelButton("a", "Linea", "M5 19L19 5"))
+        show(playing.copy(panel = PanelInfo("Inventor – Schizzo", null, buttons)))
+        compose.onNodeWithContentDescription("Volume").performClick()
+        compose.onNodeWithContentDescription("Regola volume").performTouchInput { down(bottomCenter) }
+        compose.onNodeWithContentDescription("Regola volume").performTouchInput { moveTo(center) }
+        compose.waitForIdle()
+        screenshot("volume")
+        compose.onNodeWithContentDescription("Regola volume").performTouchInput { up() }
+        compose.waitForIdle()
+        assertEquals(ClientMessage.Volume(50), sent.last())
+        compose.onNodeWithContentDescription("Disattiva audio").performClick()
+        assertEquals(ClientMessage.Mute(true), sent.last())
+        compose.mainClock.advanceTimeBy(6_000)
+        compose.onNodeWithContentDescription("Pausa").assertExists()
     }
 
     @Test

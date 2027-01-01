@@ -67,14 +67,14 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 private val Background = Color(0xFF0E1116)
-private val Tile = Color(0xFF1B2029)
-private val TileActive = Color(0xFF17365A)
-private val Accent = Color(0xFF4DA3FF)
+internal val Tile = Color(0xFF1B2029)
+internal val TileActive = Color(0xFF17365A)
+internal val Accent = Color(0xFF4DA3FF)
 private val Danger = Color(0xFFB3403A)
 private val NoticeInfo = Color(0xFF24527F)
-private val TextPrimary = Color(0xFFF1F4F8)
-private val TextSecondary = Color(0xFF9AA5B4)
-private val TileShape = RoundedCornerShape(16.dp)
+internal val TextPrimary = Color(0xFFF1F4F8)
+internal val TextSecondary = Color(0xFF9AA5B4)
+internal val TileShape = RoundedCornerShape(16.dp)
 
 private const val DIM_AFTER_DISCONNECT_MS = 60_000L
 private const val AWAKE_AFTER_TOUCH_MS = 30_000L
@@ -189,10 +189,24 @@ private fun ReadyScreen(
         Message("${state.pcName} è bloccato", "Sblocca il PC per usare la dashboard.")
         return
     }
-    state.panel?.let { panel ->
-        PanelScreen(state, panel, send, open)
-        return
+    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Senza lettore né dispositivo audio la colonna non servirebbe a nulla.
+        if (state.track != null || state.volume != null) {
+            MediaColumn(state.track, state.cover, state.volume, send)
+        }
+        Box(Modifier.weight(1f)) {
+            val panel = state.panel
+            if (panel != null) PanelScreen(state, panel, send, open) else AppsScreen(state, send, open)
+        }
     }
+}
+
+@Composable
+private fun AppsScreen(
+    state: DashboardState,
+    send: (ClientMessage) -> Unit,
+    open: (FavoriteInfo, Boolean) -> Unit,
+) {
     Column(Modifier.fillMaxSize()) {
         if (state.favorites.isNotEmpty()) {
             SectionTitle("PREFERITE")
@@ -264,9 +278,6 @@ private fun PanelScreen(
 
 @Composable
 private fun FunctionTile(button: PanelButton, onClick: () -> Unit) {
-    val path = remember(button.icon) {
-        runCatching { PathParser().parsePathString(button.icon).toPath() }.getOrDefault(Path())
-    }
     Column(
         Modifier
             .fillMaxWidth()
@@ -278,15 +289,7 @@ private fun FunctionTile(button: PanelButton, onClick: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        Canvas(Modifier.size(34.dp)) {
-            scale(size.width / 24f, pivot = Offset.Zero) {
-                drawPath(
-                    path,
-                    Accent,
-                    style = Stroke(1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-                )
-            }
-        }
+        VectorIcon(button.icon, 34.dp, Accent)
         Text(
             button.label,
             color = TextPrimary,
@@ -295,6 +298,19 @@ private fun FunctionTile(button: PanelButton, onClick: () -> Unit) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+/** Disegna un tracciato SVG in un riquadro 24×24, di solo contorno. */
+@Composable
+internal fun VectorIcon(data: String, size: Dp, color: Color) {
+    val path = remember(data) {
+        runCatching { PathParser().parsePathString(data).toPath() }.getOrDefault(Path())
+    }
+    Canvas(Modifier.size(size)) {
+        scale(this.size.width / 24f, pivot = Offset.Zero) {
+            drawPath(path, color, style = Stroke(1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
     }
 }
 

@@ -84,7 +84,7 @@ try {
   });
   const send = (message) => phone.send(JSON.stringify(message));
   await new Promise((r) => phone.once("open", r));
-  send({ type: "hello", version: 3, device: "prova", token: null });
+  send({ type: "hello", version: 4, device: "prova", token: null });
   const code = await until("codice", async () =>
     (await page.locator("#status").textContent()).match(/(\d{3}) (\d{3})/)?.slice(1).join(""),
   );
@@ -176,7 +176,7 @@ try {
   const found256 = wireless._socket.getPeerCertificate().fingerprint256.replaceAll(":", "").toLowerCase();
   assert.equal(found256, wifi.fingerprint);
   const answer = new Promise((r) => wireless.once("message", (data) => r(JSON.parse(data))));
-  wireless.send(JSON.stringify({ type: "hello", version: 3, device: "prova", token: last.paired.token }));
+  wireless.send(JSON.stringify({ type: "hello", version: 4, device: "prova", token: last.paired.token }));
   assert.equal((await answer).type, "ready");
   wireless.close();
 

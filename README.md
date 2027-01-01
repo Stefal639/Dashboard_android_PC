@@ -57,6 +57,10 @@ momento, senza cavo, il telefono raggiunge il PC sulla stessa rete. Se ci sono e
 
 **Avvio con Windows:** si attiva nella scheda *Opzioni*.
 
+**Musica e volume:** la colonna a sinistra mostra il brano in riproduzione (Spotify, browser, VLC e
+gli altri programmi che usano i controlli multimediali di Windows), con play/pausa, precedente e
+successivo. Toccando l'altoparlante compare il cursore del volume generale.
+
 **Sul telefono:**
 
 | | Tocco | Pressione lunga |

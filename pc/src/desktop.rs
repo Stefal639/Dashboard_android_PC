@@ -1,6 +1,6 @@
 //! Interfaccia tra il server e il sistema operativo.
 
-use crate::protocol::{FavoriteInfo, PanelInfo, WindowInfo};
+use crate::protocol::{FavoriteInfo, MediaInfo, PanelInfo, VolumeInfo, WindowInfo};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
@@ -12,12 +12,25 @@ pub enum Action {
     Close,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MediaCommand {
+    Previous,
+    Toggle,
+    Next,
+    Volume(u8),
+    Mute(bool),
+}
+
 /// Stato del PC in un dato momento.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
     pub favorites: Vec<FavoriteInfo>,
     pub windows: Vec<WindowInfo>,
     pub panel: Option<PanelInfo>,
+    pub track: Option<MediaInfo>,
+    /// Copertina del brano in base64.
+    pub cover: Option<Arc<str>>,
+    pub volume: Option<VolumeInfo>,
     pub locked: bool,
     /// Nessuno sta usando il PC: il telefono può oscurare lo schermo.
     pub away: bool,
@@ -54,6 +67,7 @@ pub trait Desktop: Send + Sync + 'static {
     fn open(&self, favorite: &str, new_window: bool) -> Result<(), String>;
     /// Preme un pulsante del pannello.
     fn press(&self, button: &str) -> Result<(), String>;
+    fn media(&self, command: MediaCommand) -> Result<(), String>;
 }
 
 /// Una finestra vista da [`windows_of`].

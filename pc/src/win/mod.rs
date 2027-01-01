@@ -6,14 +6,16 @@ mod icon;
 mod identity;
 mod inventor;
 mod keyboard;
+mod media;
 pub mod start_menu;
 mod watcher;
 
-use crate::desktop::{Action, Desktop, IconStore, Snapshot};
+use crate::desktop::{Action, Desktop, IconStore, MediaCommand, Snapshot};
 use crate::panel::{self, ButtonAction, Command};
 use crate::settings::Settings;
 use serde::Serialize;
 use inventor::Inventor;
+use media::Media;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -70,6 +72,7 @@ pub struct WindowsDesktop {
     launched: Mutex<HashMap<String, Instant>>,
     programs: Programs,
     inventor: Arc<Inventor>,
+    media: Arc<Media>,
     settings: Arc<Settings>,
     wake: Arc<Wake>,
 }
@@ -82,19 +85,21 @@ impl WindowsDesktop {
         let programs = Programs::default();
         let wake = Arc::new(Wake::default());
         let inventor = Arc::new(Inventor::start(settings.clone(), wake.clone()));
+        let media = Arc::new(Media::start(wake.clone()));
         let links = watcher::Links {
             icons: icons.clone(),
             settings: settings.clone(),
             favorite_windows: favorite_windows.clone(),
             programs: programs.clone(),
             inventor: inventor.clone(),
+            media: media.clone(),
             wake: wake.clone(),
         };
         std::thread::Builder::new()
             .name("finestre".into())
             .spawn(move || watcher::run(sender, links))
             .expect("avvio del thread delle finestre");
-        Self { state, icons, favorite_windows, launched: Mutex::default(), programs, inventor, settings, wake }
+        Self { state, icons, favorite_windows, launched: Mutex::default(), programs, inventor, media, settings, wake }
     }
 
     /// Da chiamare dopo una modifica alle impostazioni.
@@ -163,6 +168,10 @@ impl Desktop for WindowsDesktop {
             ButtonAction::Keys { keys } => keyboard::send(&crate::keys::parse(keys)?),
             ButtonAction::Inventor(command) => self.inventor.execute(command.clone()),
         }
+    }
+
+    fn media(&self, command: MediaCommand) -> Result<(), String> {
+        self.media.execute(command)
     }
 }
 

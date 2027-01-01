@@ -6,6 +6,7 @@
 
 use super::identity::{self, Identity};
 use super::inventor::Inventor;
+use super::media::{self, Media};
 use super::{FavoriteWindows, Program, Programs, Wake, icon, start_menu};
 use crate::desktop::{Candidate, IconStore, Snapshot, windows_of};
 use crate::log;
@@ -46,6 +47,7 @@ pub struct Links {
     pub favorite_windows: FavoriteWindows,
     pub programs: Programs,
     pub inventor: Arc<Inventor>,
+    pub media: Arc<Media>,
     pub wake: Arc<Wake>,
 }
 
@@ -220,7 +222,8 @@ impl Watcher {
         *self.links.favorite_windows.lock().unwrap() = favorite_windows;
         *self.links.programs.lock().unwrap() = self.programs(&identities);
         let panel = identities.get(&(active.0 as isize)).and_then(exe_name).and_then(|exe| self.panel(&exe));
-        Snapshot { favorites, windows, panel, locked, away }
+        let media::State { track, cover, volume } = self.links.media.state();
+        Snapshot { favorites, windows, panel, track, cover, volume, locked, away }
     }
 
     /// I programmi aperti per cui si possono creare pulsanti.

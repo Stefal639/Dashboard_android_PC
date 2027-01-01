@@ -4,7 +4,7 @@
 use crate::wifi::WifiInfo;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -37,6 +37,16 @@ pub enum ClientMessage {
     Press {
         id: String,
     },
+    Media {
+        action: MediaAction,
+    },
+    /// Volume generale, da 0 a 100.
+    Volume {
+        level: u8,
+    },
+    Mute {
+        muted: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -56,6 +66,12 @@ pub enum ServerMessage {
     Panel { panel: Option<PanelInfo> },
     /// Come collegarsi senza cavo; `None` se il Wi-Fi è disattivato.
     Wifi { info: Option<WifiInfo> },
+    /// Brano in riproduzione, se c'è un lettore aperto.
+    Media { track: Option<MediaInfo> },
+    /// Copertina del brano, in base64.
+    Cover { image: Option<String> },
+    /// `None` se il PC non ha un dispositivo audio.
+    Volume { volume: Option<VolumeInfo> },
     Status { locked: bool, away: bool },
     Error { message: String },
 }
@@ -96,4 +112,27 @@ pub struct PanelButton {
     pub label: String,
     /// Tracciato SVG in un riquadro 24×24.
     pub icon: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaAction {
+    Previous,
+    Toggle,
+    Next,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct MediaInfo {
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    pub can_previous: bool,
+    pub can_next: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct VolumeInfo {
+    pub level: u8,
+    pub muted: bool,
 }

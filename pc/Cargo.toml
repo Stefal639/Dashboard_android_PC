@@ -1,6 +1,6 @@
 [package]
 name = "dashboard-pc"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 build = "build.rs"
 default-run = "DashboardPC"
@@ -38,9 +38,14 @@ png = "0.18"
 tauri = { version = "2", features = ["tray-icon", "image-png", "custom-protocol"] }
 tauri-plugin-single-instance = "2"
 windows = { version = "0.62", features = [
+    "Foundation",
+    "Media_Control",
+    "Storage_Streams",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
     "Win32_Storage_EnhancedStorage",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Packaging_Appx",
@@ -59,6 +64,11 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
+windows-future = "0.3"
+
+# Per i test: un finto lettore multimediale.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Foundation", "Media", "Storage_Streams", "Win32_System_WinRT"] }
 
 [profile.release]
 lto = "thin"

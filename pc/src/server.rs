@@ -1,9 +1,9 @@
 //! Server WebSocket a cui si collega il telefono.
 
-use crate::desktop::{Action, Desktop, Snapshot};
+use crate::desktop::{Action, Desktop, MediaCommand, Snapshot};
 use crate::log;
 use crate::pairing::{Outcome, Pairing};
-use crate::protocol::{ClientMessage, ServerMessage, VERSION};
+use crate::protocol::{ClientMessage, MediaAction, ServerMessage, VERSION};
 use crate::settings::Settings;
 use crate::wifi::WifiInfo;
 use anyhow::{bail, Result};
@@ -226,6 +226,18 @@ impl<D: Desktop> Server<D> {
         if old.is_none_or(|o| o.windows != new.windows) {
             send(ws, &ServerMessage::Windows { items: new.windows.clone() }).await?;
         }
+        // All'inizio il telefono non ha alcun brano: si invia solo se c'è.
+        let empty = Snapshot::default();
+        let before = old.unwrap_or(&empty);
+        if before.cover != new.cover {
+            send(ws, &ServerMessage::Cover { image: new.cover.as_deref().map(str::to_owned) }).await?;
+        }
+        if before.track != new.track {
+            send(ws, &ServerMessage::Media { track: new.track.clone() }).await?;
+        }
+        if before.volume != new.volume {
+            send(ws, &ServerMessage::Volume { volume: new.volume.clone() }).await?;
+        }
         if old.is_none_or(|o| o.panel != new.panel) {
             send(ws, &ServerMessage::Panel { panel: new.panel.clone() }).await?;
         }
@@ -257,6 +269,13 @@ impl<D: Desktop> Server<D> {
                         Err("Il programma attivo è cambiato".into())
                     }
                 }
+                ClientMessage::Media { action } => self.desktop.media(match action {
+                    MediaAction::Previous => MediaCommand::Previous,
+                    MediaAction::Toggle => MediaCommand::Toggle,
+                    MediaAction::Next => MediaCommand::Next,
+                }),
+                ClientMessage::Volume { level } => self.desktop.media(MediaCommand::Volume(*level)),
+                ClientMessage::Mute { muted } => self.desktop.media(MediaCommand::Mute(*muted)),
                 ClientMessage::Hello { .. } | ClientMessage::Pair { .. } => Ok(()),
             })
         };

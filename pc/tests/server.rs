@@ -1,6 +1,6 @@
-use dashboard_pc::desktop::{Action, Desktop, IconStore, Snapshot};
+use dashboard_pc::desktop::{Action, Desktop, IconStore, MediaCommand, Snapshot};
 use dashboard_pc::pairing::Pairing;
-use dashboard_pc::protocol::{ClientMessage, FavoriteInfo, PanelButton, PanelInfo, ServerMessage, WindowInfo, VERSION};
+use dashboard_pc::protocol::{ClientMessage, FavoriteInfo, MediaAction, MediaInfo, PanelButton, PanelInfo, ServerMessage, WindowInfo, VERSION};
 use dashboard_pc::server::Server;
 use dashboard_pc::settings::{Favorite, Settings};
 use futures_util::{SinkExt, StreamExt};
@@ -18,6 +18,7 @@ struct FakeDesktop {
     icons: IconStore,
     calls: Mutex<Vec<(Action, i64)>>,
     opened: Mutex<Vec<(String, bool)>>,
+    media: Mutex<Vec<MediaCommand>>,
 }
 
 impl Desktop for FakeDesktop {
@@ -37,6 +38,10 @@ impl Desktop for FakeDesktop {
     }
     fn press(&self, button: &str) -> Result<(), String> {
         self.opened.lock().unwrap().push((button.into(), false));
+        Ok(())
+    }
+    fn media(&self, command: MediaCommand) -> Result<(), String> {
+        self.media.lock().unwrap().push(command);
         Ok(())
     }
 }
@@ -78,7 +83,7 @@ async fn start(name: &str) -> Fixture {
     let codes = Arc::new(Mutex::new(Vec::new()));
     let sink = codes.clone();
     let server = Arc::new(Server {
-        desktop: FakeDesktop { state: watch::Sender::new(Arc::new(snapshot)), icons, calls: Default::default(), opened: Default::default() },
+        desktop: FakeDesktop { state: watch::Sender::new(Arc::new(snapshot)), icons, calls: Default::default(), opened: Default::default(), media: Default::default() },
         settings: Arc::new(Settings::load(path.clone()).unwrap()),
         pairing: Pairing::default(),
         pc_name: "PC".into(),
@@ -312,4 +317,37 @@ async fn wifi_is_encrypted_and_only_for_paired_phones() {
     let closed = async { while let Some(Ok(_)) = phone.next().await {} };
     tokio::time::timeout(Duration::from_secs(5), closed).await.expect("il telefono resta collegato");
     assert!(TcpStream::connect(("127.0.0.1", wifi.port)).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sends_track_and_cover_only_when_they_change() {
+    let f = start("media").await;
+    let token = f.server.settings.add_device("Tel").unwrap();
+    let mut phone = Phone::connect(&f, Some(token)).await;
+    phone.skip_initial_state().await;
+    let change = |playing: bool, cover: &str| {
+        f.server.desktop.state.send_modify(|s| {
+            let mut new = (**s).clone();
+            new.track = Some(MediaInfo {
+                title: "Brano".into(),
+                artist: "Artista".into(),
+                playing,
+                can_previous: false,
+                can_next: true,
+            });
+            new.cover = Some(cover.into());
+            *s = Arc::new(new);
+        })
+    };
+    change(true, "AAAA");
+    assert_eq!(phone.recv().await, Some(ServerMessage::Cover { image: Some("AAAA".into()) }));
+    assert!(matches!(phone.recv().await, Some(ServerMessage::Media { track: Some(t) }) if t.playing));
+    change(false, "AAAA");
+    assert!(matches!(phone.recv().await, Some(ServerMessage::Media { track: Some(t) }) if !t.playing));
+
+    phone.send(ClientMessage::Media { action: MediaAction::Next }).await;
+    phone.send(ClientMessage::Volume { level: 30 }).await;
+    phone.send(ClientMessage::Close { id: 999 }).await; // La risposta segna che i precedenti sono arrivati.
+    assert!(matches!(phone.recv().await, Some(ServerMessage::Error { .. })));
+    assert_eq!(*f.server.desktop.media.lock().unwrap(), [MediaCommand::Next, MediaCommand::Volume(30)]);
 }
