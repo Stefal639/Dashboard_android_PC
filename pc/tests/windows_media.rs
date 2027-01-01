@@ -4,6 +4,8 @@
 use dashboard_pc::desktop::{Desktop, MediaCommand, Snapshot};
 use dashboard_pc::settings::Settings;
 use dashboard_pc::win::WindowsDesktop;
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Foundation::TypedEventHandler;
@@ -16,14 +18,14 @@ use windows::Win32::System::WinRT::{
     ISystemMediaTransportControlsInterop, RO_INIT_SINGLETHREADED, RoInitialize,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DispatchMessageW, GetMessageW, MSG, SetTimer, WM_TIMER, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CreateWindowExW, DispatchMessageW, GetMessageW, MSG, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::core::{HSTRING, Ref, Result, factory, w};
 
 const COVER: &[u8] = include_bytes!("../icons/icon.png");
 
-/// Un lettore che annota i pulsanti premuti e li esegue.
-fn player(pressed: Arc<Mutex<Vec<Button>>>) -> Result<()> {
+/// Un lettore che scrive i pulsanti premuti e li esegue.
+fn player() -> Result<()> {
     unsafe {
         RoInitialize(RO_INIT_SINGLETHREADED)?;
         let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
@@ -39,7 +41,7 @@ fn player(pressed: Arc<Mutex<Vec<Button>>>) -> Result<()> {
         controls.ButtonPressed(&TypedEventHandler::new(
             move |controls: Ref<SystemMediaTransportControls>, event: Ref<Pressed>| {
                 let button = event.ok()?.Button()?;
-                pressed.lock().unwrap().push(button);
+                println!("\n{}", if button == Button::Pause { "PAUSA" } else if button == Button::Next { "SUCCESSIVO" } else { "ALTRO" });
                 if button == Button::Pause {
                     controls.ok()?.SetPlaybackStatus(MediaPlaybackStatus::Paused)?;
                 }
@@ -62,13 +64,7 @@ fn player(pressed: Arc<Mutex<Vec<Button>>>) -> Result<()> {
         controls.SetPlaybackStatus(MediaPlaybackStatus::Playing)?;
 
         let mut message = MSG::default();
-        if std::env::var_os("RIPETI").is_some() {
-            SetTimer(None, 0, 2000, None);
-        }
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
-            if message.message == WM_TIMER {
-                display.Update()?;
-            }
             DispatchMessageW(&message);
         }
         Ok(())
@@ -84,11 +80,34 @@ fn wait(desktop: &WindowsDesktop, what: &str, check: impl Fn(&Snapshot) -> bool)
     }
 }
 
+/// Non è una prova: è il finto lettore, avviato da quella qui sotto. Come quelli
+/// veri è un programma separato.
+#[test]
+#[ignore]
+fn fake_player() {
+    player().expect("finto lettore");
+}
+
+struct Player(Child);
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+    }
+}
+
 #[test]
 fn shows_and_controls_the_current_track() {
-    let pressed = Arc::new(Mutex::new(Vec::new()));
+    let pressed = Arc::new(Mutex::new(Vec::<String>::new()));
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "fake_player", "--nocapture"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = BufReader::new(child.stdout.take().unwrap());
+    let _player = Player(child);
     let seen = pressed.clone();
-    std::thread::spawn(move || player(seen).expect("finto lettore"));
+    std::thread::spawn(move || output.lines().map_while(|l| l.ok()).for_each(|l| seen.lock().unwrap().push(l)));
 
     let config = std::env::temp_dir().join("dashboard-prova-inesistente.json");
     let desktop = WindowsDesktop::start(Arc::new(Settings::load(config).unwrap()));
@@ -106,8 +125,8 @@ fn shows_and_controls_the_current_track() {
     desktop.media(MediaCommand::Toggle).unwrap();
     wait(&desktop, "non in pausa", |s| s.track.as_ref().is_some_and(|t| !t.playing));
     desktop.media(MediaCommand::Next).unwrap();
-    wait(&desktop, "pulsanti", |_| pressed.lock().unwrap().contains(&Button::Next));
-    assert!(pressed.lock().unwrap().contains(&Button::Pause));
+    wait(&desktop, "pulsanti", |_| pressed.lock().unwrap().iter().any(|l| l == "SUCCESSIVO"));
+    assert!(pressed.lock().unwrap().iter().any(|l| l == "PAUSA"));
 
     // Le macchine di prova possono non avere una scheda audio.
     let volume = desktop.snapshot().borrow().volume.clone();
