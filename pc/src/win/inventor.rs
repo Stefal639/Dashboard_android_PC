@@ -234,12 +234,16 @@ impl Worker {
         if missing.is_empty() {
             return Ok(());
         }
+        let mut unknown = Vec::new();
         for command in missing {
             let found = self.resolve(&command)?;
             if found.is_none() {
-                log!("comando non trovato in Inventor: {}", command.commands.join(", "));
+                unknown.extend(command.commands.first().cloned());
             }
             self.shared.resolved.lock().unwrap().insert(command, found);
+        }
+        if !unknown.is_empty() {
+            log!("comandi non trovati in Inventor: {}", unknown.join(", "));
         }
         self.wake.wake();
         Ok(())

@@ -2,8 +2,8 @@
 
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteValueW, RegGetValueW,
-    RegOpenKeyExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegGetValueW,
+    RegSetValueExW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -22,7 +22,8 @@ pub fn set(enabled: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     unsafe {
         let mut key = HKEY::default();
-        check(RegOpenKeyExW(HKEY_CURRENT_USER, KEY, None, KEY_SET_VALUE, &mut key))?;
+        // Su un profilo Windows nuovo la chiave può non esistere ancora.
+        check(RegCreateKeyW(HKEY_CURRENT_USER, KEY, &mut key))?;
         let result = if enabled {
             let command = format!("\"{}\" {ARGUMENT}\0", exe.display());
             let bytes: Vec<u8> = command.encode_utf16().flat_map(u16::to_le_bytes).collect();

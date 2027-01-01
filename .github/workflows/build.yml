@@ -41,6 +41,7 @@ jobs:
           $dir = "$env:LOCALAPPDATA/DashboardPC"
           if (!(Test-Path "$dir/DashboardPC.exe")) { throw "programma non installato" }
           $run = "HKCU:/Software/Microsoft/Windows/CurrentVersion/Run"
+          if (!(Test-Path $run)) { New-Item $run -Force | Out-Null }
           Set-ItemProperty $run DashboardPC "prova"
           Start-Process "$dir/uninstall.exe" /S -Wait
           for ($i = 0; (Test-Path "$dir/DashboardPC.exe") -and $i -lt 30; $i++) { Start-Sleep 1 }
