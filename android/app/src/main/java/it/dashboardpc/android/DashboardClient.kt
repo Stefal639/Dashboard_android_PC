@@ -240,7 +240,9 @@ class DashboardClient(
                     it.copy(wallpaper = message.image?.let(Base64.getDecoder()::decode))
                 is ServerMessage.CaptureChanged -> it.copy(capture = message.capture)
                 is ServerMessage.Volume -> it.copy(volume = message.volume)
-                is ServerMessage.Ready -> it.copy(phase = Phase.Ready, pcName = message.pcName)
+                // Il PC invia la chiave subito dopo, ma solo se lo sblocco è attivo.
+                is ServerMessage.Ready ->
+                    it.copy(phase = Phase.Ready, pcName = message.pcName, unlockKey = null)
                 is ServerMessage.Icon ->
                     it.copy(icons = it.icons + (message.id to Base64.getDecoder().decode(message.png)))
                 is ServerMessage.Favorites -> it.copy(favorites = message.items)

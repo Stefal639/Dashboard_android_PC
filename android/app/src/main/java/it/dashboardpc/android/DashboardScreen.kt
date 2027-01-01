@@ -112,7 +112,8 @@ fun DashboardApp(
                     Phase.Ready -> ReadyScreen(state, send, open, unlock)
                 }
             }
-            IdleScreen(state, setDimmed, touched = { if (state.locked && unlock.configured) unlock.start() }) {
+            val canUnlock = state.phase == Phase.Ready && state.locked && unlock.configured
+            IdleScreen(state, setDimmed, touched = { if (canUnlock) unlock.start() }) {
                 ClockScreen(state.calendar, state.clock)
             }
             // Sopra l'orologio, altrimenti durante lo sblocco non si vedrebbe.
