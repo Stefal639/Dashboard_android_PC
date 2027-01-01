@@ -32,8 +32,6 @@ const COMMAND_LIMIT: Duration = Duration::from_secs(4);
 const COVER_SETTLES: Duration = Duration::from_secs(4);
 /// Se manca del tutto si insiste più a lungo: alcuni lettori la scaricano da Internet.
 const COVER_ARRIVES: Duration = Duration::from_secs(60);
-/// Ogni tanto Windows non consegna la copertina finché non ci si ricollega.
-const RECONNECT: Duration = Duration::from_secs(3);
 const MAX_COVER: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -66,7 +64,6 @@ impl Media {
                     wake,
                     sessions: None,
                     track_since: Instant::now(),
-                    connected_since: Instant::now(),
                     reported: false,
                     blocker: Blocker::new(settings),
                 };
@@ -94,7 +91,6 @@ struct Worker {
     sessions: Option<SessionManager>,
     /// Da quando è in riproduzione il brano attuale.
     track_since: Instant,
-    connected_since: Instant,
     reported: bool,
     blocker: Blocker,
 }
@@ -145,7 +141,6 @@ impl Worker {
                 self.reported = true;
             }
             self.sessions = Some(request?);
-            self.connected_since = Instant::now();
         }
         // Senza lettori aperti la chiamata restituisce un errore "vuoto".
         Ok(self.sessions.as_ref().and_then(|s| s.GetCurrentSession().ok()))
@@ -173,9 +168,11 @@ impl Worker {
             old.cover.clone()
         } else {
             let cover = properties.Thumbnail().and_then(|t| read_image(&t));
-            log!("DIAG copertina: {:?} miniatura {:?}", cover.as_ref().map(|c| c.len()), properties.Thumbnail().map(|_| ()));
-            if cover.is_err() && self.connected_since.elapsed() > RECONNECT {
-                self.sessions = None;
+            if let Err(e) = &cover
+                && !same
+                && !e.code().is_ok()
+            {
+                log!("copertina non leggibile: {e}");
             }
             cover.ok()
         };
@@ -229,7 +226,6 @@ fn read_image(reference: &IRandomAccessStreamReference) -> Result<Arc<str>> {
     wait(&request, ANSWER_LIMIT)?;
     let stream = request.GetResults()?;
     let size = stream.Size()?;
-    log!("DIAG dimensione {size}");
     if size == 0 || size > MAX_COVER {
         return Err(Error::empty());
     }

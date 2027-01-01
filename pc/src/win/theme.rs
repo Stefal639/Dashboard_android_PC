@@ -34,9 +34,6 @@ pub type SharedTheme = Arc<Mutex<Theme>>;
 pub fn start(wake: Arc<Wake>) -> SharedTheme {
     let shared = SharedTheme::default();
     let theme = shared.clone();
-    if std::env::var_os("SENZA_TEMA").is_some() {
-        return shared;
-    }
     std::thread::Builder::new()
         .name("aspetto".into())
         .spawn(move || {

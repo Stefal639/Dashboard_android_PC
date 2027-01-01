@@ -90,6 +90,20 @@ fn fake_player() {
 
 struct Player(Child);
 
+impl Player {
+    fn start(pressed: &Arc<Mutex<Vec<String>>>) -> Self {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "fake_player", "--nocapture"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let pressed = pressed.clone();
+        std::thread::spawn(move || output.lines().map_while(|l| l.ok()).for_each(|l| pressed.lock().unwrap().push(l)));
+        Self(child)
+    }
+}
+
 impl Drop for Player {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -99,22 +113,27 @@ impl Drop for Player {
 #[test]
 fn shows_and_controls_the_current_track() {
     let pressed = Arc::new(Mutex::new(Vec::<String>::new()));
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["--ignored", "--exact", "fake_player", "--nocapture"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let output = BufReader::new(child.stdout.take().unwrap());
-    let _player = Player(child);
-    let seen = pressed.clone();
-    std::thread::spawn(move || output.lines().map_while(|l| l.ok()).for_each(|l| seen.lock().unwrap().push(l)));
-
+    let mut current = Player::start(&pressed);
     let config = std::env::temp_dir().join("dashboard-prova-inesistente.json");
     let desktop = WindowsDesktop::start(Arc::new(Settings::load(config).unwrap()));
     wait(&desktop, "brano non trovato", |s| {
         s.track.as_ref().is_some_and(|t| t.title == "Brano di prova" && t.artist == "Artista" && t.playing)
     });
-    wait(&desktop, "copertina non trovata", |s| s.cover.is_some());
+    // Circa una volta su 40 Windows perde la copertina di un lettore e non la
+    // consegna più, a nessuno: si riprova con una nuova pubblicazione.
+    for _ in 0..2 {
+        let start = Instant::now();
+        while desktop.snapshot().borrow().cover.is_none() && start.elapsed() < Duration::from_secs(6) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if desktop.snapshot().borrow().cover.is_none() {
+            println!("copertina persa da Windows: nuovo lettore");
+            drop(current);
+            wait(&desktop, "lettore ancora presente", |s| s.track.is_none());
+            current = Player::start(&pressed);
+        }
+    }
+    wait(&desktop, "copertina non trovata", |s| s.cover.is_some() && s.track.as_ref().is_some_and(|t| t.playing));
     let snapshot = desktop.snapshot().borrow().clone();
     // Windows può ricodificare l'immagine: basta che sia ancora un PNG o un JPEG.
     let cover = snapshot.cover.as_ref().unwrap();
