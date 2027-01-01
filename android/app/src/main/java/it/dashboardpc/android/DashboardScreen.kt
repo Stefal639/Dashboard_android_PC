@@ -1,5 +1,10 @@
 package it.dashboardpc.android
 
+import androidx.core.graphics.red
+import androidx.core.graphics.green
+import androidx.core.graphics.blue
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.ColorFilter
 import android.graphics.BitmapFactory
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
@@ -125,6 +130,15 @@ fun DashboardApp(
     }
 }
 
+/** Luminosità media, da 0 a 1. */
+private fun averageLight(image: ImageBitmap): Float {
+    val pixels = IntArray(image.width * image.height).also { image.readPixels(it) }
+    return pixels.map { (it.red + it.green + it.blue) / 765f }.average().toFloat()
+}
+
+/** Di quanto scurire lo sfondo perché resti visibile, ma mai invadente, chiaro o scuro che sia. */
+internal fun backgroundLight(average: Float) = (0.2f / average.coerceAtLeast(0.01f)).coerceIn(0.25f, 2f)
+
 /** Lo sfondo del desktop, così spento da non disturbare la lettura. */
 @Composable
 private fun Wallpaper(png: ByteArray?) {
@@ -133,12 +147,13 @@ private fun Wallpaper(png: ByteArray?) {
             current?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap()
         }
         if (image != null) {
+            val light = remember(image) { backgroundLight(averageLight(image)) }
             Image(
                 image,
                 contentDescription = null,
                 Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
-                alpha = 0.22f,
+                colorFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToScale(light, light, light, 1f) }),
                 filterQuality = FilterQuality.High,
             )
         }

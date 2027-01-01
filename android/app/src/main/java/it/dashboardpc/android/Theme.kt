@@ -24,7 +24,6 @@ internal val Tile = Surface.copy(alpha = 0.78f)
 internal val Danger = Color(0xFFB3403A)
 internal val TextPrimary = Color(0xFFF4F2F0)
 internal val TextSecondary = Color(0xFFA9A4A0)
-private val Edge = Color.White.copy(alpha = 0.11f)
 
 /** Per i riquadri troppo alti per essere delle pillole. */
 internal val TileShape = RoundedCornerShape(28.dp)
@@ -48,6 +47,7 @@ internal fun parseAccent(text: String?): Color {
     return color
 }
 
-/** Una pillola scura con il bordo appena visibile. */
+/** Una pillola scura con il bordo del colore scelto in Windows. */
+@Composable
 internal fun Modifier.pill(color: Color = Tile, shape: Shape = PillShape) =
-    clip(shape).background(color).border(1.dp, Edge, shape)
+    clip(shape).background(color).border(1.5.dp, Accent.copy(alpha = 0.75f), shape)

@@ -23,14 +23,20 @@ for (const tab of TABS) {
   });
 }
 
-for (const option of ["autostart", "wifi"]) {
+let switching = false;
+for (const option of ["autostart", "wifi", "camera_switch"]) {
   $(option).addEventListener("change", async () => {
+    // Mentre Windows chiede il consenso la casella non deve tornare indietro.
+    if (option === "camera_switch") switching = true;
+    $(option).disabled = true;
     try {
       await invoke(`set_${option}`, { enabled: $(option).checked });
       showError(null);
     } catch (error) {
       showError(error);
     }
+    $(option).disabled = false;
+    if (option === "camera_switch") switching = false;
     refresh().catch(showError);
   });
 }
@@ -49,6 +55,7 @@ async function refresh() {
   status.className = code ? "code" : state.connected ? "connected" : "";
   $("autostart").checked = state.autostart;
   $("wifi").checked = state.wifi;
+  if (!switching) $("camera_switch").checked = state.camera_switch;
   $("wifi-address").textContent = state.wifi_address ? `Attivo all'indirizzo ${state.wifi_address}` : "";
   return state;
 }

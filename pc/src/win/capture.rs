@@ -3,10 +3,11 @@
 //! Il microfono è in uso se un programma ha una registrazione attiva; per la
 //! videocamera lo dice il sistema multimediale di Windows. Le versioni meno recenti
 //! lo annotano anche nel registro, che si controlla in più. Il microfono si blocca silenziando i dispositivi;
-//! la videocamera togliendo alle app il permesso, come in Impostazioni → Privacy.
+//! la videocamera spegnendola del tutto se l'utente lo ha autorizzato (`camera_switch`),
+//! altrimenti togliendo alle app il permesso, come in Impostazioni → Privacy.
 
 use super::identity::process_name;
-use super::registry;
+use super::{camera_switch, registry};
 use crate::log;
 use crate::protocol::{Capture, CaptureState};
 use crate::settings::Settings;
@@ -29,6 +30,7 @@ use windows::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTick
 use windows::core::{Error, HRESULT, Interface, PCSTR, PCWSTR, Ref, Result, implement, s, w};
 
 const STORE: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
+const SWITCHABLE_CHECK: Duration = Duration::from_secs(5);
 const CAMERA_STOPS_WITHIN: Duration = Duration::from_millis(2500);
 
 pub struct Blocker {
@@ -36,6 +38,8 @@ pub struct Blocker {
     /// Microfoni visti durante il blocco; `true` se silenziati da noi.
     blocked_microphones: BTreeMap<String, bool>,
     cameras: Option<CameraMonitor>,
+    /// Videocamere che si possono spegnere, e quando lo si è controllato.
+    switchable: (Vec<String>, Instant),
     /// Ultimi utilizzatori annotati nel log, di microfono e videocamera.
     reported: [BTreeSet<String>; 2],
 }
@@ -45,7 +49,7 @@ impl Blocker {
         let cameras = CameraMonitor::start()
             .inspect_err(|e| log!("controllo della videocamera non disponibile: {e}"))
             .ok();
-        Self { settings, blocked_microphones: BTreeMap::new(), cameras, reported: Default::default() }
+        Self { settings, blocked_microphones: BTreeMap::new(), cameras, switchable: (camera_switch::covered(), Instant::now()), reported: Default::default() }
     }
 
     /// Un dispositivo compare se un'app lo usa. Resta finché è bloccato: molte
@@ -58,10 +62,13 @@ impl Blocker {
             .then(|| CaptureState { in_use, blocked: self.microphones_blocked().unwrap_or(false) })
             .filter(|s| s.in_use || s.blocked);
 
+        if self.switchable.1.elapsed() > SWITCHABLE_CHECK {
+            self.switchable = (camera_switch::covered(), Instant::now());
+        }
         let users = self.camera_users();
         let in_use = !users.is_empty();
         self.report(1, "videocamera", users);
-        let blocked = self.camera_blocked();
+        let blocked = self.switched_off() || self.camera_blocked();
         let camera = (in_use || blocked).then_some(CaptureState { in_use, blocked });
         Capture { microphone, camera }
     }
@@ -127,6 +134,10 @@ impl Blocker {
         Ok(())
     }
 
+    fn switched_off(&self) -> bool {
+        self.switchable.0.iter().any(|d| camera_switch::is_disabled(d) == Some(true))
+    }
+
     fn camera_blocked(&self) -> bool {
         let keys = self.settings.blocked_camera_keys();
         if keys.is_empty() {
@@ -140,14 +151,23 @@ impl Blocker {
         blocked
     }
 
-    pub fn block_camera(&self, blocked: bool) -> std::result::Result<(), String> {
+    pub fn block_camera(&mut self, blocked: bool) -> std::result::Result<(), String> {
         let error = |e: windows::core::Error| format!("Videocamera: {}", e.message());
+        self.switchable = (camera_switch::covered(), Instant::now());
         if !blocked {
+            if self.switched_off() {
+                camera_switch::switch(false)?;
+            }
             for key in self.settings.blocked_camera_keys() {
                 registry::set_string(&key, "Value", "Allow").map_err(error)?;
             }
             self.remember_camera_keys(Vec::new());
             return Ok(());
+        }
+        let connected = self.switchable.0.iter().any(|d| camera_switch::is_disabled(d).is_some());
+        if connected {
+            camera_switch::switch(true)?;
+            return self.camera_stops("Un'altra videocamera è ancora accesa: nelle opzioni di DashboardPC togli e rimetti «Spegni del tutto la videocamera»");
         }
         // La prima riguarda tutte le app, la seconda quelle classiche.
         let keys: Vec<String> = [format!(r"{STORE}\webcam"), format!(r"{STORE}\webcam\NonPackaged")]
@@ -159,11 +179,15 @@ impl Blocker {
         for key in &keys {
             registry::set_string(key, "Value", "Deny").map_err(error)?;
         }
-        // Non tutte le app perdono una videocamera già accesa: meglio dirlo.
+        // Le app classiche non perdono una videocamera già accesa: meglio dirlo.
+        self.camera_stops("L'app sta ancora usando la videocamera. Attiva «Spegni del tutto la videocamera» nelle opzioni di DashboardPC")
+    }
+
+    fn camera_stops(&self, otherwise: &str) -> std::result::Result<(), String> {
         let start = Instant::now();
         while !self.camera_users().is_empty() {
             if start.elapsed() > CAMERA_STOPS_WITHIN {
-                return Err("Attenzione: l'app sta ancora usando la videocamera. Spegnila dall'app.".into());
+                return Err(otherwise.into());
             }
             std::thread::sleep(Duration::from_millis(100));
         }

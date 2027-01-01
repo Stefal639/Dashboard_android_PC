@@ -5,6 +5,11 @@ mod app;
 
 #[cfg(windows)]
 fn main() {
+    // Aperto come amministratore solo per autorizzare lo spegnimento della videocamera.
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = dashboard_pc::win::camera_switch::run_as_admin(&arguments) {
+        std::process::exit(code);
+    }
     if let Err(e) = app::run() {
         fail(&e);
     }

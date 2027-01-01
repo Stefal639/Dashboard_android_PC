@@ -1,6 +1,7 @@
 //! Accesso a Windows: elenco finestre, icone e comandi.
 
 pub mod autostart;
+pub mod camera_switch;
 mod capture;
 mod dispatch;
 pub mod http;
@@ -16,6 +17,7 @@ mod watcher;
 
 use crate::desktop::{Action, Desktop, IconStore, MediaCommand, Snapshot};
 use crate::panel::{self, ButtonAction, Command, Task};
+use crate::log;
 use crate::settings::Settings;
 use serde::Serialize;
 use inventor::Inventor;
@@ -33,8 +35,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput}
 use windows::Win32::UI::Shell::{IShellDispatch4, Shell};
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, GA_ROOTOWNER, GetAncestor, GetForegroundWindow, GetLastActivePopup, IsIconic, IsWindow,
-    IsWindowVisible, PostMessageW, PostThreadMessageW, SC_CLOSE, SC_MINIMIZE, SC_RESTORE, SetForegroundWindow,
-    SwitchToThisWindow, WM_APP, WM_SYSCOMMAND,
+    IsWindowVisible, PostMessageW, PostThreadMessageW, SC_CLOSE, SC_MINIMIZE, SC_RESTORE, SW_MINIMIZE, SW_RESTORE,
+    SetForegroundWindow, ShowWindowAsync, SwitchToThisWindow, WM_APP, WM_SYSCOMMAND,
 };
 
 /// Finestre aperte di ogni app preferita, dalla più recente.
@@ -81,7 +83,18 @@ pub struct WindowsDesktop {
     media: Arc<Media>,
     settings: Arc<Settings>,
     wake: Arc<Wake>,
+    hidden: Mutex<Hidden>,
 }
+
+/// Finestre tolte di mezzo da "mostra desktop", da quella in fondo.
+#[derive(Default)]
+struct Hidden {
+    minimized: Vec<isize>,
+    /// Quelle aperte come amministratore, che solo Windows può nascondere.
+    by_shell: Vec<isize>,
+}
+
+const MINIMIZE_LIMIT: Duration = Duration::from_millis(600);
 
 impl WindowsDesktop {
     pub fn start(settings: Arc<Settings>) -> Self {
@@ -106,7 +119,7 @@ impl WindowsDesktop {
             .name("finestre".into())
             .spawn(move || watcher::run(sender, links))
             .expect("avvio del thread delle finestre");
-        Self { state, icons, favorite_windows, launched: Mutex::default(), programs, inventor, media, settings, wake }
+        Self { state, icons, favorite_windows, launched: Mutex::default(), programs, inventor, media, settings, wake, hidden: Mutex::default() }
     }
 
     /// Da chiamare dopo una modifica alle impostazioni.
@@ -185,18 +198,61 @@ impl Desktop for WindowsDesktop {
     }
 
     fn show_desktop(&self) -> Result<(), String> {
-        // Lo fa la shell stessa: funziona anche se in primo piano c'è una finestra
-        // aperta come amministratore, che ignorerebbe i tasti Win+D.
-        com_thread(|| unsafe {
-            let shell: IShellDispatch4 = CoCreateInstance(&Shell, None, CLSCTX_ALL)?;
-            shell.ToggleDesktop()
-        })
-        .map_err(|e| format!("Impossibile mostrare il desktop: {}", e.message()))
+        // Si agisce su ogni finestra invece di simulare Win+D: così si può verificare
+        // che sia successo davvero e farlo anche con un programma in primo piano che
+        // intercetta i tasti.
+        let mut hidden = self.hidden.lock().unwrap();
+        let open = open_windows();
+        let previous = std::mem::take(&mut *hidden);
+        let anything_hidden = !previous.minimized.is_empty() || !previous.by_shell.is_empty();
+        if anything_hidden && open.iter().all(|w| previous.by_shell.contains(w)) {
+            if !previous.by_shell.is_empty() {
+                toggle_desktop()?;
+            }
+            for window in previous.minimized {
+                let hwnd = HWND(window as *mut _);
+                // Chiuse o già riaperte nel frattempo.
+                if watcher::is_task_window(hwnd) && unsafe { IsIconic(hwnd) }.as_bool() {
+                    let _ = unsafe { ShowWindowAsync(hwnd, SW_RESTORE) };
+                }
+            }
+            return Ok(());
+        }
+        for &window in &open {
+            let _ = unsafe { ShowWindowAsync(HWND(window as *mut _), SW_MINIMIZE) };
+        }
+        let start = Instant::now();
+        let mut left = open_windows();
+        while !left.is_empty() && start.elapsed() < MINIMIZE_LIMIT {
+            std::thread::sleep(Duration::from_millis(30));
+            left = open_windows();
+        }
+        hidden.minimized = open.into_iter().filter(|w| !left.contains(w)).collect();
+        if !left.is_empty() {
+            log!("mostra desktop: {} finestre non si riducono a icona, ci pensa Windows", left.len());
+            hidden.by_shell = left;
+            toggle_desktop()?;
+        }
+        Ok(())
     }
 
     fn lock(&self) -> Result<(), String> {
         unsafe { LockWorkStation() }.map_err(|e| format!("Blocco non riuscito: {}", e.message()))
     }
+}
+
+/// Le finestre non ridotte a icona, da quella in fondo a quella in primo piano.
+fn open_windows() -> Vec<isize> {
+    let windows = watcher::task_windows().into_iter().rev();
+    windows.filter(|&w| !unsafe { IsIconic(HWND(w as *mut _)) }.as_bool()).collect()
+}
+
+fn toggle_desktop() -> Result<(), String> {
+    com_thread(|| unsafe {
+        let shell: IShellDispatch4 = CoCreateInstance(&Shell, None, CLSCTX_ALL)?;
+        shell.ToggleDesktop()
+    })
+    .map_err(|e: windows::core::Error| format!("Impossibile mostrare il desktop: {}", e.message()))
 }
 
 fn launch(id: String) -> Result<(), String> {

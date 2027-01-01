@@ -8,7 +8,7 @@ use dashboard_pc::pairing::Pairing;
 use dashboard_pc::panel::{self, Command, INVENTOR_EXE, Profile};
 use dashboard_pc::server::Server;
 use dashboard_pc::settings::{Favorite, Settings};
-use dashboard_pc::win::{Program, WindowsDesktop, autostart, http};
+use dashboard_pc::win::{Program, WindowsDesktop, autostart, camera_switch, http};
 use dashboard_pc::win::start_menu::{self, StartApp};
 use dashboard_pc::{PORT, log, wifi};
 use serde::Serialize;
@@ -61,6 +61,7 @@ pub fn run() -> Result<()> {
             inventor_commands,
             set_autostart,
             set_wifi,
+            set_camera_switch,
             get_calendars,
             add_calendar,
             remove_calendar,
@@ -227,11 +228,13 @@ struct StateView {
     favorites: Vec<Favorite>,
     autostart: bool,
     wifi: bool,
+    /// Se la videocamera si può spegnere del tutto.
+    camera_switch: bool,
     /// Indirizzo del PC nella rete, quando il Wi-Fi è attivo.
     wifi_address: Option<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_state(backend: State<Backend>) -> StateView {
     StateView {
         pc_name: backend.server.pc_name.clone(),
@@ -240,6 +243,7 @@ fn get_state(backend: State<Backend>) -> StateView {
         code: backend.server.pairing.current_code(),
         favorites: backend.server.settings.favorites(),
         autostart: autostart::is_enabled(),
+        camera_switch: !camera_switch::covered().is_empty(),
         wifi: *backend.server.settings.wifi().borrow(),
         wifi_address: backend.server.wifi.borrow().as_ref().and_then(|w| w.hosts.first().cloned()),
     }
@@ -298,6 +302,11 @@ fn set_autostart(enabled: bool) -> Result<(), String> {
 #[tauri::command]
 fn set_wifi(backend: State<Backend>, enabled: bool) -> Result<(), String> {
     backend.server.settings.set_wifi(enabled).map_err(text)
+}
+
+#[tauri::command(async)]
+fn set_camera_switch(enabled: bool) -> Result<(), String> {
+    camera_switch::request(enabled)
 }
 
 #[tauri::command]

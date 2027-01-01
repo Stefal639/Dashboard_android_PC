@@ -12,9 +12,10 @@ use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICImagingFactory, WICBitmapDitherTypeNone,
     WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
 };
-use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
+use windows::Win32::UI::Shell::{DesktopWallpaper, IDesktopWallpaper};
 use windows::Win32::UI::WindowsAndMessaging::{SPI_GETDESKWALLPAPER, SystemParametersInfoW};
-use windows::core::{HSTRING, Result};
+use windows::core::{HSTRING, PWSTR, Result};
 
 const POLL: Duration = Duration::from_secs(2);
 /// Il telefono la ingrandisce: così piccola, risulta sfumata e pesa pochissimo.
@@ -40,17 +41,23 @@ pub fn start(wake: Arc<Wake>) -> SharedTheme {
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             let mut current = None;
             loop {
-                let source = wallpaper_source();
+                let source = wallpaper_sources();
                 let mut new = theme.lock().unwrap().clone();
                 new.accent = accent().ok();
                 if current.as_ref() != Some(&source) {
-                    new.wallpaper = source.as_ref().and_then(|(path, _)| match read(path) {
-                        Ok(png) => Some(base64::engine::general_purpose::STANDARD.encode(png).into()),
+                    new.wallpaper = source.iter().find_map(|(path, _)| match read(path) {
+                        Ok(png) => {
+                            log!("sfondo del desktop letto");
+                            Some(base64::engine::general_purpose::STANDARD.encode(png).into())
+                        }
                         Err(e) => {
                             log!("sfondo del desktop non leggibile: {e}");
                             None
                         }
                     });
+                    if source.is_empty() {
+                        log!("il desktop non ha un'immagine di sfondo");
+                    }
                     current = Some(source);
                 }
                 let changed = {
@@ -74,22 +81,52 @@ fn accent() -> Result<String> {
     Ok(format!("#{:02X}{:02X}{:02X}", color.R, color.G, color.B))
 }
 
-/// Il file dello sfondo e quando è cambiato; `None` con un colore a tinta unita.
-fn wallpaper_source() -> Option<(PathBuf, SystemTime)> {
+/// I file da cui ricavare lo sfondo, dal più affidabile, e quando sono cambiati.
+/// Nessuno con un colore a tinta unita.
+fn wallpaper_sources() -> Vec<(PathBuf, SystemTime)> {
+    let mut paths = monitor_wallpapers().unwrap_or_default();
     let mut buffer = [0u16; 520];
     let size = buffer.len() as u32;
-    unsafe { SystemParametersInfoW(SPI_GETDESKWALLPAPER, size, Some(buffer.as_mut_ptr().cast()), Default::default()) }.ok()?;
-    let length = buffer.iter().position(|&c| c == 0)?;
-    if length == 0 {
-        return None;
+    let data = Some(buffer.as_mut_ptr().cast());
+    if unsafe { SystemParametersInfoW(SPI_GETDESKWALLPAPER, size, data, Default::default()) }.is_ok() {
+        let length = buffer.iter().position(|&c| c == 0).unwrap_or(0);
+        paths.push(String::from_utf16_lossy(&buffer[..length]));
     }
-    let chosen = PathBuf::from(String::from_utf16_lossy(&buffer[..length]));
-    // La copia di Windows segue anche le presentazioni e gli sfondi del giorno.
-    let copy = std::env::var_os("APPDATA").map(|d| Path::new(&d).join(r"Microsoft\Windows\Themes\TranscodedWallpaper"));
-    copy.into_iter().chain([chosen]).find_map(|path| {
-        let modified = path.metadata().ok()?.modified().ok()?;
-        Some((path, modified))
-    })
+    paths.retain(|p| !p.is_empty());
+    let mut paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    if !paths.is_empty()
+        && let Some(data) = std::env::var_os("APPDATA")
+    {
+        // Le copie di Windows servono se l'originale è stato spostato o ha un formato insolito.
+        let copies = Path::new(&data).join(r"Microsoft\Windows\Themes");
+        paths.extend(["TranscodedWallpaper", "Transcoded_000"].map(|name| copies.join(name)));
+    }
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let modified = path.metadata().ok()?.modified().ok()?;
+            Some((path, modified))
+        })
+        .collect()
+}
+
+/// Con più schermi ognuno può avere il suo: si comincia dal primo.
+fn monitor_wallpapers() -> Result<Vec<String>> {
+    unsafe {
+        let desktop: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL)?;
+        let text = |text: PWSTR| {
+            let result = text.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(text.0.cast()));
+            result
+        };
+        let mut list = Vec::new();
+        for i in 0..desktop.GetMonitorDevicePathCount()? {
+            // Gli schermi scollegati danno errore.
+            let path = desktop.GetMonitorDevicePathAt(i).map(text).and_then(|monitor| desktop.GetWallpaper(&HSTRING::from(monitor)));
+            list.extend(path.map(text));
+        }
+        Ok(list)
+    }
 }
 
 /// Lo sfondo rimpicciolito e sfumato, in PNG.

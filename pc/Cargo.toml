@@ -1,6 +1,6 @@
 [package]
 name = "dashboard-pc"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 build = "build.rs"
 default-run = "DashboardPC"
@@ -49,12 +49,15 @@ windows = { version = "0.62", features = [
     "Web_Http",
     "Web_Http_Filters",
     "Web_Http_Headers",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
+    "Win32_Media_KernelStreaming",
     "Win32_Media_MediaFoundation",
     "Win32_Storage_EnhancedStorage",
     "Win32_Storage_FileSystem",
@@ -67,6 +70,7 @@ windows = { version = "0.62", features = [
     "Win32_System_RemoteDesktop",
     "Win32_System_Shutdown",
     "Win32_System_SystemInformation",
+    "Win32_System_TaskScheduler",
     "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_UI_Accessibility",

@@ -42,6 +42,12 @@ fn controls_a_real_window() {
     wait(&desktop, "non minimizzata", when(|w| w.minimized));
     desktop.perform(Action::Activate, window.id).unwrap();
     wait(&desktop, "non attivata", when(|w| w.active && !w.minimized));
+
+    desktop.show_desktop().unwrap();
+    wait(&desktop, "desktop non mostrato", |s| (!s.windows.is_empty() && s.windows.iter().all(|w| w.minimized)).then_some(()));
+    desktop.show_desktop().unwrap();
+    wait(&desktop, "finestre non riportate", when(|w| !w.minimized));
+
     desktop.perform(Action::Close, window.id).unwrap();
     wait(&desktop, "non chiusa", |s| find(s).is_none().then_some(()));
 

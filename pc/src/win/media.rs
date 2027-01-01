@@ -29,6 +29,8 @@ const POLL: Duration = Duration::from_millis(500);
 const ANSWER_LIMIT: Duration = Duration::from_secs(1);
 const COMMAND_LIMIT: Duration = Duration::from_secs(4);
 /// Molti lettori pubblicano la copertina poco dopo il titolo.
+/// Spegnere la videocamera passa da Windows e può richiedere qualche secondo.
+const CAMERA_LIMIT: Duration = Duration::from_secs(12);
 const COVER_SETTLES: Duration = Duration::from_secs(4);
 /// Se manca del tutto si insiste più a lungo: alcuni lettori la scaricano da Internet.
 const COVER_ARRIVES: Duration = Duration::from_secs(60);
@@ -80,8 +82,9 @@ impl Media {
     pub fn execute(&self, command: MediaCommand) -> std::result::Result<(), String> {
         const SLOW: &str = "Il lettore multimediale non risponde";
         let (reply, answer) = mpsc::channel();
+        let limit = if matches!(command, MediaCommand::BlockCamera(_)) { CAMERA_LIMIT } else { COMMAND_LIMIT };
         self.requests.lock().unwrap().send((command, reply)).map_err(|_| SLOW)?;
-        answer.recv_timeout(COMMAND_LIMIT).map_err(|_| SLOW)?
+        answer.recv_timeout(limit).map_err(|_| SLOW)?
     }
 }
 

@@ -59,7 +59,7 @@ fn detects_and_blocks_the_camera() {
 
     // L'app finta non molla la videocamera: l'utente va avvisato.
     let error = desktop.media(MediaCommand::BlockCamera(true)).unwrap_err();
-    assert!(error.contains("ancora usando"), "{error}");
+    assert!(error.contains("ancora usando la videocamera"), "{error}");
     assert!(denied());
     wait(&desktop, "blocco", camera(true, true));
 

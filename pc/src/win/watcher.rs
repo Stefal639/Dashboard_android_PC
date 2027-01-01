@@ -329,7 +329,8 @@ fn shortcut<'a>(known: &'a mut HashMap<String, Shortcut>, icons: &IconStore, id:
 }
 
 /// Le finestre che comparirebbero nella barra delle applicazioni.
-fn task_windows() -> Vec<isize> {
+/// Dalla prima all'ultima, nell'ordine in cui si sovrappongono.
+pub fn task_windows() -> Vec<isize> {
     unsafe extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
         if is_task_window(hwnd) {
             unsafe { &mut *(list.0 as *mut Vec<isize>) }.push(hwnd.0 as isize);
@@ -343,7 +344,7 @@ fn task_windows() -> Vec<isize> {
     list
 }
 
-fn is_task_window(hwnd: HWND) -> bool {
+pub fn is_task_window(hwnd: HWND) -> bool {
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() {
             return false;

@@ -223,8 +223,10 @@ try {
   console.log("colore di Windows:", last.theme?.accent, "- sfondo:", last.wallpaper?.image?.length ?? "assente");
   assert.match(last.theme.accent, /^#[0-9A-F]{6}$/);
   send({ type: "show_desktop" });
-  const desktop = await until("desktop", () => !last.windows.items.some((w) => w.active), 5000).catch(() => false);
-  console.log("mostra desktop:", desktop ? "riuscito" : "non verificabile su questa macchina");
+  const desktop = await until("desktop", () => last.windows.items.length && last.windows.items.every((w) => w.minimized));
+  console.log("mostra desktop:", desktop, "finestre ridotte a icona");
+  send({ type: "show_desktop" });
+  await until("finestre riportate", () => last.windows.items.some((w) => !w.minimized));
 
   // Per ultimo, perché dopo il blocco la sessione non è più utilizzabile.
   send({ type: "lock" });
