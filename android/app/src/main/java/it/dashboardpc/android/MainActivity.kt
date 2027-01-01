@@ -63,6 +63,7 @@ class MainActivity : ComponentActivity() {
             DashboardApp(
                 state = state,
                 send = model.client::send,
+                open = model.client::open,
                 clearNotice = model.client::clearNotice,
                 setDimmed = ::setDimmed,
             )

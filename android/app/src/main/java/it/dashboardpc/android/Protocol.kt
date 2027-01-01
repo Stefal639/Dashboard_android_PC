@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /** Messaggi scambiati con il PC. Il corrispondente Rust è in `protocol.rs`. */
-const val PROTOCOL_VERSION = 1
+const val PROTOCOL_VERSION = 2
 
 val protocolJson = Json {
     ignoreUnknownKeys = true
@@ -33,6 +33,11 @@ sealed interface ClientMessage {
     @Serializable
     @SerialName("close")
     data class Close(val id: Long) : ClientMessage
+
+    /** Passa all'app preferita, avviandola se è chiusa. */
+    @Serializable
+    @SerialName("open")
+    data class Open(val id: String, @SerialName("new_window") val newWindow: Boolean) : ClientMessage
 }
 
 @Serializable
@@ -62,6 +67,10 @@ sealed interface ServerMessage {
     data class Icon(val id: String, val png: String) : ServerMessage
 
     @Serializable
+    @SerialName("favorites")
+    data class Favorites(val items: List<FavoriteInfo>) : ServerMessage
+
+    @Serializable
     @SerialName("windows")
     data class Windows(val items: List<WindowInfo>) : ServerMessage
 
@@ -82,4 +91,13 @@ data class WindowInfo(
     val icon: String? = null,
     val active: Boolean,
     val minimized: Boolean,
+)
+
+@Serializable
+data class FavoriteInfo(
+    val id: String,
+    val name: String,
+    val icon: String? = null,
+    val open: Boolean,
+    val active: Boolean,
 )

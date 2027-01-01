@@ -1,10 +1,12 @@
 //! A quale programma appartiene una finestra.
 
+use super::start_menu;
 use std::ffi::c_void;
 use std::path::Path;
-use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, HWND};
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -17,12 +19,22 @@ use windows::core::{HSTRING, PWSTR, w};
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Identity {
     /// AppUserModelID: presente per le app dello Store e per molte altre.
-    aumid: Option<String>,
-    exe: Option<String>,
+    pub aumid: Option<String>,
+    pub exe: Option<String>,
 }
 
 pub fn of_window(hwnd: HWND) -> Identity {
-    Identity { aumid: aumid(hwnd), exe: exe_path(hwnd) }
+    let mut identity = Identity { aumid: window_aumid(hwnd), exe: None };
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            identity.exe = exe_path(process);
+            identity.aumid = identity.aumid.or_else(|| process_aumid(process));
+            let _ = CloseHandle(process);
+        }
+    }
+    identity
 }
 
 impl Identity {
@@ -43,16 +55,16 @@ impl Identity {
         })
     }
 
-    fn start_menu_item(&self) -> Option<IShellItem> {
-        parse(&format!(r"shell:AppsFolder\{}", self.aumid.as_deref()?))
+    pub fn start_menu_item(&self) -> Option<IShellItem> {
+        start_menu::item(self.aumid.as_deref()?)
     }
 }
 
-fn parse(name: &str) -> Option<IShellItem> {
+pub fn parse(name: &str) -> Option<IShellItem> {
     unsafe { SHCreateItemFromParsingName(&HSTRING::from(name), None) }.ok()
 }
 
-fn aumid(hwnd: HWND) -> Option<String> {
+fn window_aumid(hwnd: HWND) -> Option<String> {
     let value = unsafe {
         let store: IPropertyStore = SHGetPropertyStoreForWindow(hwnd).ok()?;
         store.GetValue(&PKEY_AppUserModel_ID).ok()?.to_string()
@@ -60,19 +72,20 @@ fn aumid(hwnd: HWND) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-fn exe_path(hwnd: HWND) -> Option<String> {
-    unsafe {
-        let mut pid = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut buffer = [0u16; 1024];
-        let mut len = buffer.len() as u32;
-        let result =
-            QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut len);
-        let _ = CloseHandle(process);
-        result.ok()?;
-        Some(String::from_utf16_lossy(&buffer[..len as usize]))
-    }
+/// Solo per le app installate come pacchetto, per esempio il Blocco note di Windows 11.
+unsafe fn process_aumid(process: HANDLE) -> Option<String> {
+    let mut buffer = [0u16; 256];
+    let mut len = buffer.len() as u32;
+    let result = unsafe { GetApplicationUserModelId(process, &mut len, Some(PWSTR(buffer.as_mut_ptr()))) };
+    // La lunghezza comprende il terminatore.
+    (result == ERROR_SUCCESS && len > 1).then(|| String::from_utf16_lossy(&buffer[..len as usize - 1]))
+}
+
+unsafe fn exe_path(process: HANDLE) -> Option<String> {
+    let mut buffer = [0u16; 1024];
+    let mut len = buffer.len() as u32;
+    unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut len) }.ok()?;
+    Some(String::from_utf16_lossy(&buffer[..len as usize]))
 }
 
 /// Il nome leggibile scritto nell'eseguibile, per esempio "Google Chrome".
@@ -105,7 +118,8 @@ fn file_description(exe: &str) -> Option<String> {
     }
 }
 
-unsafe fn take_string(text: PWSTR) -> Option<String> {
+/// Converte e libera una stringa restituita da COM.
+pub unsafe fn take_string(text: PWSTR) -> Option<String> {
     unsafe {
         let result = text.to_string().ok();
         CoTaskMemFree(Some(text.0 as *const c_void));

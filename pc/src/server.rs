@@ -27,7 +27,7 @@ const MAX_MESSAGE: usize = 64 * 1024;
 
 pub struct Server<D> {
     pub desktop: D,
-    pub settings: Settings,
+    pub settings: Arc<Settings>,
     pub pairing: Pairing,
     pub pc_name: String,
     /// Mostra all'utente del PC il codice di abbinamento.
@@ -184,11 +184,9 @@ impl<D: Desktop> Server<D> {
         if old.is_none_or(|o| (o.locked, o.away) != (new.locked, new.away)) {
             send(ws, &ServerMessage::Status { locked: new.locked, away: new.away }).await?;
         }
-        if old.is_some_and(|o| o.windows == new.windows) {
-            return Ok(());
-        }
-        // Le icone precedono l'elenco, così il telefono le ha già pronte.
-        for id in new.windows.iter().filter_map(|w| w.icon.as_ref()) {
+        // Le icone precedono gli elenchi, così il telefono le ha già pronte.
+        let favorites = new.favorites.iter().filter_map(|f| f.icon.as_ref());
+        for id in favorites.chain(new.windows.iter().filter_map(|w| w.icon.as_ref())) {
             if !sent_icons.contains(id) {
                 if let Some(png) = self.desktop.icons().get(id) {
                     send(ws, &ServerMessage::Icon { id: id.clone(), png: png.to_string() }).await?;
@@ -196,32 +194,48 @@ impl<D: Desktop> Server<D> {
                 sent_icons.insert(id.clone());
             }
         }
-        send(ws, &ServerMessage::Windows { items: new.windows.clone() }).await
+        if old.is_none_or(|o| o.favorites != new.favorites) {
+            send(ws, &ServerMessage::Favorites { items: new.favorites.clone() }).await?;
+        }
+        if old.is_none_or(|o| o.windows != new.windows) {
+            send(ws, &ServerMessage::Windows { items: new.windows.clone() }).await?;
+        }
+        Ok(())
     }
 
     async fn handle(&self, ws: &mut Socket, message: ClientMessage) -> Result<()> {
-        let (action, id) = match message {
-            ClientMessage::Activate { id } => (Action::Activate, id),
-            ClientMessage::Minimize { id } => (Action::Minimize, id),
-            ClientMessage::Close { id } => (Action::Close, id),
-            ClientMessage::Hello { .. } | ClientMessage::Pair { .. } => return Ok(()),
-        };
-        let result = {
-            let snapshot = self.desktop.snapshot().borrow().clone();
-            if snapshot.locked {
-                Err("Il PC è bloccato".to_owned())
-            } else if !snapshot.windows.iter().any(|w| w.id == id) {
-                // Windows riusa gli identificativi: si agisce solo su finestre note.
-                Err("La finestra non esiste più".to_owned())
-            } else {
-                tokio::task::block_in_place(|| self.desktop.perform(action, id))
-            }
+        let snapshot = self.desktop.snapshot().borrow().clone();
+        let result = if snapshot.locked {
+            Err("Il PC è bloccato".to_owned())
+        } else {
+            tokio::task::block_in_place(|| match &message {
+                ClientMessage::Activate { id } => self.perform(&snapshot, Action::Activate, *id),
+                ClientMessage::Minimize { id } => self.perform(&snapshot, Action::Minimize, *id),
+                ClientMessage::Close { id } => self.perform(&snapshot, Action::Close, *id),
+                ClientMessage::Open { id, new_window } => {
+                    // Il telefono può avviare solo le app scelte sul PC.
+                    if snapshot.favorites.iter().any(|f| f.id == *id) {
+                        self.desktop.open(id, *new_window)
+                    } else {
+                        Err("App non più presente tra le preferite".into())
+                    }
+                }
+                ClientMessage::Hello { .. } | ClientMessage::Pair { .. } => Ok(()),
+            })
         };
         if let Err(message) = result {
-            log!("{action:?}: {message}");
+            log!("comando non riuscito: {message}");
             send(ws, &ServerMessage::Error { message }).await?;
         }
         Ok(())
+    }
+
+    fn perform(&self, snapshot: &Snapshot, action: Action, id: i64) -> Result<(), String> {
+        // Windows riusa gli identificativi: si agisce solo su finestre note.
+        if !snapshot.windows.iter().any(|w| w.id == id) {
+            return Err("La finestra non esiste più".into());
+        }
+        self.desktop.perform(action, id)
     }
 }
 

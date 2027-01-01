@@ -24,6 +24,7 @@ sealed interface Phase {
 data class DashboardState(
     val phase: Phase = Phase.Connecting,
     val pcName: String = "",
+    val favorites: List<FavoriteInfo> = emptyList(),
     val windows: List<WindowInfo> = emptyList(),
     /** PNG ricevuti, per identificativo. */
     val icons: Map<String, ByteArray> = emptyMap(),
@@ -33,7 +34,7 @@ data class DashboardState(
 )
 
 /** Ogni avviso è un oggetto distinto, così lo stesso testo può ricomparire. */
-class Notice(val text: String)
+class Notice(val text: String, val isError: Boolean = true)
 
 interface TokenStore {
     var token: String?
@@ -68,6 +69,14 @@ class DashboardClient(
 
     fun send(message: ClientMessage) {
         socket?.send(protocolJson.encodeToString(ClientMessage.serializer(), message))
+    }
+
+    /** Passa all'app preferita o la avvia; l'avvio è lento, quindi lo si annuncia. */
+    fun open(favorite: FavoriteInfo, newWindow: Boolean) {
+        send(ClientMessage.Open(favorite.id, newWindow))
+        if (newWindow || !favorite.open) {
+            _state.update { it.copy(notice = Notice("Avvio di ${favorite.name}…", isError = false)) }
+        }
     }
 
     fun clearNotice(notice: Notice) =
@@ -123,6 +132,7 @@ class DashboardClient(
                 is ServerMessage.Ready -> it.copy(phase = Phase.Ready, pcName = message.pcName)
                 is ServerMessage.Icon ->
                     it.copy(icons = it.icons + (message.id to Base64.getDecoder().decode(message.png)))
+                is ServerMessage.Favorites -> it.copy(favorites = message.items)
                 is ServerMessage.Windows -> it.copy(windows = message.items)
                 is ServerMessage.Status -> it.copy(locked = message.locked, away = message.away)
                 is ServerMessage.Error -> it.copy(notice = Notice(message.message))

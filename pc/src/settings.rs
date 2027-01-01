@@ -1,4 +1,4 @@
-//! Dati salvati sul PC: per ora solo i telefoni abbinati.
+//! Dati salvati sul PC: telefoni abbinati e app preferite.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,16 @@ use std::sync::Mutex;
 struct Data {
     #[serde(default)]
     devices: Vec<Device>,
+    #[serde(default)]
+    favorites: Vec<Favorite>,
+}
+
+/// App scelta dall'utente per la dashboard.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Favorite {
+    /// Identificativo nella cartella Applicazioni di Windows (AppUserModelID).
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -59,6 +69,22 @@ impl Settings {
         let mut data = self.data.lock().unwrap();
         data.devices.clear();
         self.save(&data)
+    }
+
+    pub fn favorites(&self) -> Vec<Favorite> {
+        self.data.lock().unwrap().favorites.clone()
+    }
+
+    pub fn set_favorites(&self, mut favorites: Vec<Favorite>) -> Result<()> {
+        let mut seen = std::collections::HashSet::new();
+        favorites.retain(|f| seen.insert(f.id.clone()));
+        let mut data = self.data.lock().unwrap();
+        let old = std::mem::replace(&mut data.favorites, favorites);
+        if let Err(e) = self.save(&data) {
+            data.favorites = old;
+            return Err(e);
+        }
+        Ok(())
     }
 
     fn save(&self, data: &Data) -> Result<()> {

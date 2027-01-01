@@ -22,9 +22,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +52,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -59,6 +62,7 @@ private val Tile = Color(0xFF1B2029)
 private val TileActive = Color(0xFF17365A)
 private val Accent = Color(0xFF4DA3FF)
 private val Danger = Color(0xFFB3403A)
+private val NoticeInfo = Color(0xFF24527F)
 private val TextPrimary = Color(0xFFF1F4F8)
 private val TextSecondary = Color(0xFF9AA5B4)
 private val TileShape = RoundedCornerShape(16.dp)
@@ -72,6 +76,7 @@ private const val TILE_MENU_MS = 5_000L
 fun DashboardApp(
     state: DashboardState,
     send: (ClientMessage) -> Unit,
+    open: (favorite: FavoriteInfo, newWindow: Boolean) -> Unit,
     clearNotice: (Notice) -> Unit,
     setDimmed: (Boolean) -> Unit,
 ) {
@@ -88,7 +93,7 @@ fun DashboardApp(
                         "Aggiorna sia l'app sul telefono sia DashboardPC sul PC.",
                     )
                     is Phase.Pairing -> PairingScreen(phase) { send(ClientMessage.Pair(it)) }
-                    Phase.Ready -> ReadyScreen(state, send)
+                    Phase.Ready -> ReadyScreen(state, send, open)
                 }
                 state.notice?.let { notice ->
                     LaunchedEffect(notice) {
@@ -100,7 +105,7 @@ fun DashboardApp(
                         Modifier
                             .align(Alignment.BottomCenter)
                             .clip(TileShape)
-                            .background(Danger)
+                            .background(if (notice.isError) Danger else NoticeInfo)
                             .padding(horizontal = 20.dp, vertical = 12.dp),
                         color = TextPrimary,
                         fontSize = 16.sp,
@@ -162,56 +167,145 @@ private fun Message(title: String, detail: String) {
 }
 
 @Composable
-private fun ReadyScreen(state: DashboardState, send: (ClientMessage) -> Unit) {
+private fun ReadyScreen(
+    state: DashboardState,
+    send: (ClientMessage) -> Unit,
+    open: (FavoriteInfo, Boolean) -> Unit,
+) {
     if (state.locked) {
         Message("${state.pcName} è bloccato", "Sblocca il PC per usare la dashboard.")
         return
     }
-    if (state.windows.isEmpty()) {
-        Message("Nessuna finestra aperta", state.pcName)
-        return
-    }
     Column(Modifier.fillMaxSize()) {
-        Text(
-            "APERTE",
-            Modifier.padding(start = 4.dp, bottom = 8.dp),
-            color = TextSecondary,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 1.5.sp,
-        )
-        var menuFor by remember { mutableStateOf<Long?>(null) }
-        LaunchedEffect(menuFor) {
-            if (menuFor != null) {
-                delay(TILE_MENU_MS)
-                menuFor = null
-            }
-        }
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 148.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            items(state.windows, key = { it.id }) { window ->
-                if (menuFor == window.id) {
-                    TileMenu(
-                        minimize = { send(ClientMessage.Minimize(window.id)); menuFor = null },
-                        close = { send(ClientMessage.Close(window.id)); menuFor = null },
-                    )
-                } else {
-                    WindowTile(
-                        window = window,
-                        png = window.icon?.let(state.icons::get),
-                        onClick = { menuFor = null; send(ClientMessage.Activate(window.id)) },
-                        onLongClick = { menuFor = window.id },
+        if (state.favorites.isNotEmpty()) {
+            SectionTitle("PREFERITE")
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(state.favorites, key = { it.id }) { favorite ->
+                    FavoriteTile(
+                        favorite = favorite,
+                        png = favorite.icon?.let(state.icons::get),
+                        onClick = { open(favorite, false) },
+                        onLongClick = { open(favorite, true) },
                     )
                 }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+        if (state.windows.isEmpty()) {
+            Message("Nessuna finestra aperta", state.pcName)
+        } else {
+            SectionTitle("APERTE")
+            WindowGrid(state, send)
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) = Text(
+    text,
+    Modifier.padding(start = 4.dp, bottom = 6.dp),
+    color = TextSecondary,
+    fontSize = 13.sp,
+    fontWeight = FontWeight.SemiBold,
+    letterSpacing = 1.5.sp,
+)
+
+@Composable
+private fun FavoriteTile(
+    favorite: FavoriteInfo,
+    png: ByteArray?,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val haptics = LocalHapticFeedback.current
+    Column(
+        Modifier
+            .width(96.dp)
+            .height(92.dp)
+            .clip(TileShape)
+            .background(if (favorite.active) TileActive else Tile)
+            .combinedClickable(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+                onLongClickLabel = "Nuova finestra",
+                onLongClick = onLongClick,
+            )
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        AppIcon(png, favorite.name, 42.dp)
+        Text(
+            favorite.name,
+            color = TextPrimary,
+            fontSize = 12.sp,
+            lineHeight = 14.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        // Come nella barra di Windows: una lineetta sotto le app aperte.
+        Box(
+            Modifier
+                .width(if (favorite.active) 24.dp else 10.dp)
+                .height(3.dp)
+                .clip(CircleShape)
+                .background(if (favorite.open) Accent else Color.Transparent),
+        )
+    }
+}
+
+@Composable
+private fun AppIcon(png: ByteArray?, name: String, size: Dp) {
+    val image: ImageBitmap? = remember(png) {
+        png?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap()
+    }
+    if (image != null) {
+        Image(image, contentDescription = null, Modifier.size(size))
+    } else {
+        Box(
+            Modifier.size(size).clip(CircleShape).background(Accent.copy(alpha = 0.25f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(name.take(1).uppercase(), color = TextPrimary, fontSize = 20.sp)
+        }
+    }
+}
+
+@Composable
+private fun WindowGrid(state: DashboardState, send: (ClientMessage) -> Unit) {
+    var menuFor by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(menuFor) {
+        if (menuFor != null) {
+            delay(TILE_MENU_MS)
+            menuFor = null
+        }
+    }
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(minSize = 148.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        items(state.windows, key = { it.id }) { window ->
+            if (menuFor == window.id) {
+                TileMenu(
+                    minimize = { send(ClientMessage.Minimize(window.id)); menuFor = null },
+                    close = { send(ClientMessage.Close(window.id)); menuFor = null },
+                )
+            } else {
+                WindowTile(
+                    window = window,
+                    png = window.icon?.let(state.icons::get),
+                    onClick = { menuFor = null; send(ClientMessage.Activate(window.id)) },
+                    onLongClick = { menuFor = window.id },
+                )
             }
         }
     }
 }
 
-private val TileHeight = 132.dp
+private val TileHeight = 116.dp
 
 @Composable
 private fun WindowTile(
@@ -235,25 +329,12 @@ private fun WindowTile(
                 },
                 onLongClick = onLongClick,
             )
-            .padding(horizontal = 10.dp, vertical = 12.dp)
+            .padding(horizontal = 10.dp, vertical = 10.dp)
             .alpha(if (window.minimized) 0.55f else 1f),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        val image: ImageBitmap? = remember(png) {
-            png?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap()
-        }
-        if (image != null) {
-            Image(image, contentDescription = null, Modifier.size(52.dp))
-        } else {
-            Box(
-                Modifier.size(52.dp).clip(CircleShape).background(Accent.copy(alpha = 0.25f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                val initial = window.app.ifEmpty { window.title }.take(1).uppercase()
-                Text(initial, color = TextPrimary, fontSize = 22.sp)
-            }
-        }
+        AppIcon(png, window.app.ifEmpty { window.title }, 48.dp)
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 window.title,

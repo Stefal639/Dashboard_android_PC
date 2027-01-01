@@ -3,8 +3,10 @@
 
 use dashboard_pc::desktop::{Action, Desktop, Snapshot};
 use dashboard_pc::protocol::WindowInfo;
+use dashboard_pc::settings::Settings;
 use dashboard_pc::win::WindowsDesktop;
 use std::process::Command;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn wait<T>(desktop: &WindowsDesktop, what: &str, check: impl Fn(&Snapshot) -> Option<T>) -> T {
@@ -21,7 +23,9 @@ fn wait<T>(desktop: &WindowsDesktop, what: &str, check: impl Fn(&Snapshot) -> Op
 
 #[test]
 fn controls_a_real_window() {
-    let desktop = WindowsDesktop::start();
+    // Il file non esiste: impostazioni vuote.
+    let config = std::env::temp_dir().join("dashboard-prova-inesistente.json");
+    let desktop = WindowsDesktop::start(Arc::new(Settings::load(config).unwrap()));
     let file = std::env::temp_dir().join(format!("dashboard-prova-{}.txt", std::process::id()));
     std::fs::write(&file, "prova").unwrap();
     let name = file.file_stem().unwrap().to_str().unwrap().to_owned();

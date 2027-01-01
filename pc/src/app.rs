@@ -1,0 +1,259 @@
+//! Avvio dei componenti, icona vicino all'orologio e finestra di configurazione.
+
+use anyhow::{Context, Result};
+use base64::Engine;
+use dashboard_pc::adb::{self, UsbStatus};
+use dashboard_pc::pairing::Pairing;
+use dashboard_pc::server::Server;
+use dashboard_pc::settings::{Favorite, Settings};
+use dashboard_pc::win::WindowsDesktop;
+use dashboard_pc::win::start_menu::{self, StartApp};
+use dashboard_pc::{PORT, log};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
+use tokio::net::TcpListener;
+use tokio::runtime::Runtime;
+use tokio::sync::watch;
+use windows::Win32::UI::WindowsAndMessaging::{
+    MB_ICONERROR, MB_ICONINFORMATION, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW,
+};
+use windows::core::{HSTRING, w};
+
+const SETTINGS_WINDOW: &str = "settings";
+
+struct Backend {
+    server: Arc<Server<WindowsDesktop>>,
+    usb: Arc<watch::Sender<UsbStatus>>,
+    _runtime: Runtime,
+}
+
+impl Backend {
+    fn status(&self) -> String {
+        describe(self.connected(), &self.usb.borrow())
+    }
+
+    fn connected(&self) -> bool {
+        self.server.connected.load(Ordering::Relaxed) > 0
+    }
+}
+
+pub fn run() -> Result<()> {
+    tauri::Builder::default()
+        // Avviare di nuovo il programma apre la configurazione di quello già attivo.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| open_settings(app)))
+        .invoke_handler(tauri::generate_handler![get_state, list_apps, app_icon, set_favorites])
+        .setup(|app| {
+            if let Err(e) = setup(app.handle()) {
+                crate::fail(&e);
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())?
+        .run(|_, event| {
+            // Chiudere la finestra di configurazione non deve chiudere il programma.
+            if let RunEvent::ExitRequested { code: None, api, .. } = event {
+                api.prevent_exit();
+            }
+        });
+    Ok(())
+}
+
+fn setup(app: &AppHandle) -> Result<()> {
+    let dir = PathBuf::from(std::env::var_os("APPDATA").context("variabile APPDATA mancante")?).join("DashboardPC");
+    std::fs::create_dir_all(&dir).with_context(|| format!("creazione di {}", dir.display()))?;
+    log::init(&dir.join("log.txt"));
+    log!("avvio, versione {}", env!("CARGO_PKG_VERSION"));
+
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    // Solo 127.0.0.1: dalla rete il programma non è raggiungibile.
+    let listener = runtime
+        .block_on(TcpListener::bind(("127.0.0.1", PORT)))
+        .with_context(|| format!("la porta {PORT} è occupata da un altro programma"))?;
+
+    let settings = Arc::new(Settings::load(dir.join("config.json"))?);
+    let first_run = settings.favorites().is_empty();
+    let server = Arc::new(Server {
+        desktop: WindowsDesktop::start(settings.clone()),
+        settings,
+        pairing: Pairing::default(),
+        pc_name: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into()),
+        show_code: Box::new(show_code),
+        connected: AtomicUsize::new(0),
+        revoked: watch::Sender::new(()),
+    });
+    let usb = Arc::new(watch::Sender::new(UsbStatus::default()));
+    runtime.spawn(server.clone().run(listener));
+    runtime.spawn(adb::run(PORT, usb.clone()));
+    app.manage(Backend { server, usb, _runtime: runtime });
+
+    create_tray(app)?;
+    if first_run {
+        open_settings(app);
+    }
+    Ok(())
+}
+
+fn create_tray(app: &AppHandle) -> Result<()> {
+    let status = MenuItem::with_id(app, "status", "Avvio…", false, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", "Configura…", true, None::<&str>)?;
+    let code = MenuItem::with_id(app, "code", "Mostra codice di abbinamento", false, None::<&str>)?;
+    let forget = MenuItem::with_id(app, "forget", "Dimentica i telefoni abbinati", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Esci", true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&status, &separator, &settings, &code, &forget, &quit])?;
+    let tray = TrayIconBuilder::new()
+        .icon(app.default_window_icon().context("icona mancante")?.clone())
+        .tooltip("DashboardPC")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                open_settings(tray.app_handle());
+            }
+        })
+        .on_menu_event(|app, event| {
+            let server = &app.state::<Backend>().server;
+            match event.id().as_ref() {
+                "settings" => open_settings(app),
+                "quit" => {
+                    log!("uscita");
+                    app.exit(0);
+                }
+                "forget" => {
+                    if let Err(e) = server.forget_devices() {
+                        let text = format!("Operazione non riuscita: {e:#}");
+                        std::thread::spawn(move || message_box(&text, true));
+                    }
+                }
+                "code" => {
+                    if let Some(code) = server.pairing.current_code() {
+                        show_code(code);
+                    }
+                }
+                _ => {}
+            }
+        })
+        .build(app)?;
+
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let backend = app.state::<Backend>();
+        let (mut shown, mut code_enabled) = (String::new(), false);
+        loop {
+            let text = backend.status();
+            if text != shown {
+                let _ = status.set_text(&text);
+                let _ = tray.set_tooltip(Some(format!("DashboardPC – {text}")));
+                shown = text;
+            }
+            let has_code = backend.server.pairing.current_code().is_some();
+            if has_code != code_enabled {
+                let _ = code.set_enabled(has_code);
+                code_enabled = has_code;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
+    Ok(())
+}
+
+/// Su Windows creare una finestra dentro un gestore di eventi blocca il
+/// programma: lo si fa sempre da un altro thread.
+fn open_settings(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Some(window) = app.get_webview_window(SETTINGS_WINDOW) {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+            return;
+        }
+        let window = WebviewWindowBuilder::new(&app, SETTINGS_WINDOW, WebviewUrl::default())
+            .title("DashboardPC")
+            .inner_size(940.0, 640.0)
+            .min_inner_size(680.0, 440.0)
+            // Altrimenti su Windows il trascinamento dentro la pagina non funziona.
+            .disable_drag_drop_handler()
+            .build();
+        match window {
+            Ok(window) => {
+                let _ = window.set_focus();
+            }
+            Err(e) => {
+                log!("finestra di configurazione: {e}");
+                message_box(&format!("Impossibile aprire la configurazione: {e}"), true);
+            }
+        }
+    });
+}
+
+#[derive(Serialize)]
+struct StateView {
+    pc_name: String,
+    status: String,
+    connected: bool,
+    code: Option<String>,
+    favorites: Vec<Favorite>,
+}
+
+#[tauri::command]
+fn get_state(backend: State<Backend>) -> StateView {
+    StateView {
+        pc_name: backend.server.pc_name.clone(),
+        status: backend.status(),
+        connected: backend.connected(),
+        code: backend.server.pairing.current_code(),
+        favorites: backend.server.settings.favorites(),
+    }
+}
+
+#[tauri::command(async)]
+fn list_apps() -> Vec<StartApp> {
+    start_menu::list()
+}
+
+#[tauri::command(async)]
+fn app_icon(id: String) -> Option<String> {
+    start_menu::icon_png(id).map(|png| base64::engine::general_purpose::STANDARD.encode(png))
+}
+
+#[tauri::command]
+fn set_favorites(backend: State<Backend>, favorites: Vec<Favorite>) -> Result<(), String> {
+    backend.server.settings.set_favorites(favorites).map_err(|e| format!("{e:#}"))
+}
+
+fn describe(connected: bool, usb: &UsbStatus) -> String {
+    if connected {
+        return "Telefono collegato".into();
+    }
+    match usb {
+        UsbStatus::Searching => "Ricerca del telefono…".into(),
+        UsbStatus::AdbMissing => "adb non trovato (vedi istruzioni)".into(),
+        UsbStatus::NoDevice => "Nessun telefono via USB".into(),
+        UsbStatus::Unauthorized => "Autorizza il debug USB sul telefono".into(),
+        UsbStatus::Forwarded => "USB pronto: apri l'app sul telefono".into(),
+        UsbStatus::Failed(e) => format!("Errore USB: {}", e.chars().take(60).collect::<String>()),
+    }
+}
+
+fn show_code(code: String) {
+    std::thread::spawn(move || {
+        let text = format!(
+            "Un telefono chiede di collegarsi alla dashboard.\n\nCodice: {} {}\n\n\
+             Se non sei stato tu, ignora questo messaggio.",
+            &code[..3],
+            &code[3..]
+        );
+        message_box(&text, false);
+    });
+}
+
+pub fn message_box(text: &str, error: bool) {
+    let icon = if error { MB_ICONERROR } else { MB_ICONINFORMATION };
+    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("DashboardPC"), icon | MB_TOPMOST | MB_SETFOREGROUND) };
+}

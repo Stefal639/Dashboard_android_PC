@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -26,6 +26,12 @@ pub enum ClientMessage {
     Close {
         id: i64,
     },
+    /// Passa all'app preferita, avviandola se è chiusa.
+    Open {
+        id: String,
+        /// Apre comunque una nuova finestra.
+        new_window: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -38,6 +44,7 @@ pub enum ServerMessage {
     Paired { token: String },
     Ready { pc_name: String },
     Icon { id: String, png: String },
+    Favorites { items: Vec<FavoriteInfo> },
     Windows { items: Vec<WindowInfo> },
     Status { locked: bool, away: bool },
     Error { message: String },
@@ -52,4 +59,14 @@ pub struct WindowInfo {
     pub icon: Option<String>,
     pub active: bool,
     pub minimized: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct FavoriteInfo {
+    pub id: String,
+    pub name: String,
+    pub icon: Option<String>,
+    /// Ha almeno una finestra aperta.
+    pub open: bool,
+    pub active: bool,
 }

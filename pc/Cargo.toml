@@ -1,7 +1,9 @@
 [package]
 name = "dashboard-pc"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
+build = "build.rs"
+default-run = "DashboardPC"
 
 [lib]
 name = "dashboard_pc"
@@ -21,9 +23,13 @@ sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "io-util"] }
 tokio-tungstenite = "0.28"
 
+[build-dependencies]
+tauri-build = "2"
+
 [target.'cfg(windows)'.dependencies]
 png = "0.18"
-tray-icon = "0.21"
+tauri = { version = "2", features = ["tray-icon", "image-png", "custom-protocol"] }
+tauri-plugin-single-instance = "2"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
@@ -33,6 +39,7 @@ windows = { version = "0.62", features = [
     "Win32_Storage_Packaging_Appx",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
@@ -40,6 +47,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_Accessibility",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }

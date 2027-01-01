@@ -4,11 +4,12 @@
 //! comunque ogni secondo. Le finestre mantengono l'ordine in cui sono comparse,
 //! così i pulsanti sul telefono non si spostano sotto il dito.
 
-use super::icon;
 use super::identity::{self, Identity};
-use crate::desktop::{IconStore, Snapshot};
+use super::{FavoriteWindows, icon, start_menu};
+use crate::desktop::{Candidate, IconStore, Snapshot, windows_of};
 use crate::log;
-use crate::protocol::WindowInfo;
+use crate::protocol::{FavoriteInfo, WindowInfo};
+use crate::settings::Settings;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -36,7 +37,12 @@ thread_local! {
     static PENDING_TIMER: Cell<usize> = const { Cell::new(0) };
 }
 
-pub fn run(sender: watch::Sender<Arc<Snapshot>>, icons: Arc<IconStore>) {
+pub fn run(
+    sender: watch::Sender<Arc<Snapshot>>,
+    icons: Arc<IconStore>,
+    settings: Arc<Settings>,
+    favorite_windows: FavoriteWindows,
+) {
     unsafe {
         if let Err(e) = CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok() {
             log!("COM: {e}");
@@ -56,7 +62,14 @@ pub fn run(sender: watch::Sender<Arc<Snapshot>>, icons: Arc<IconStore>) {
         }
         SetTimer(None, 0, REFRESH_MS, None);
 
-        let mut watcher = Watcher { order: Vec::new(), apps: HashMap::new(), icons };
+        let mut watcher = Watcher {
+            order: Vec::new(),
+            apps: HashMap::new(),
+            shortcuts: HashMap::new(),
+            icons,
+            settings,
+            favorite_windows,
+        };
         loop {
             let new = watcher.snapshot();
             sender.send_if_modified(|old| {
@@ -107,12 +120,22 @@ unsafe extern "system" fn on_event(
 struct App {
     name: String,
     icon: Option<String>,
+    in_start_menu: bool,
+}
+
+/// Ciò che serve sapere di un'app preferita.
+struct Shortcut {
+    exe: Option<String>,
+    icon: Option<String>,
 }
 
 struct Watcher {
     order: Vec<isize>,
     apps: HashMap<Identity, App>,
+    shortcuts: HashMap<String, Shortcut>,
     icons: Arc<IconStore>,
+    settings: Arc<Settings>,
+    favorite_windows: FavoriteWindows,
 }
 
 impl Watcher {
@@ -121,7 +144,7 @@ impl Watcher {
         let away = locked || idle_time() > AWAY_AFTER;
         if locked {
             // A PC bloccato i titoli delle finestre non devono restare visibili.
-            return Snapshot { windows: Vec::new(), locked, away };
+            return Snapshot { locked, away, ..Default::default() };
         }
 
         let current = task_windows();
@@ -138,37 +161,94 @@ impl Watcher {
         } else {
             unsafe { GetAncestor(foreground, GA_ROOTOWNER) }
         };
-        let order = self.order.clone();
-        let windows = order
-            .into_iter()
-            .map(|h| {
-                let hwnd = HWND(h as *mut c_void);
-                let app = self.app(hwnd);
+        let identities: HashMap<isize, Identity> =
+            current.iter().map(|&h| (h, identity::of_window(hwnd(h)))).collect();
+        for (&h, identity) in &identities {
+            self.learn(hwnd(h), identity);
+        }
+        let windows = self
+            .order
+            .iter()
+            .map(|&h| {
+                let app = &self.apps[&identities[&h]];
                 WindowInfo {
                     id: h as i64,
-                    title: title(hwnd),
+                    title: title(hwnd(h)),
                     app: app.name.clone(),
                     icon: app.icon.clone(),
-                    active: hwnd == active,
-                    minimized: unsafe { IsIconic(hwnd) }.as_bool(),
+                    active: hwnd(h) == active,
+                    minimized: unsafe { IsIconic(hwnd(h)) }.as_bool(),
                 }
             })
             .collect();
-        Snapshot { windows, locked, away }
+
+        // `current` va dalla finestra più in alto alla più in basso: toccando una
+        // preferita si torna così alla sua finestra usata per ultima.
+        let candidates: Vec<Candidate> = current
+            .iter()
+            .map(|&h| {
+                let identity = &identities[&h];
+                Candidate {
+                    window: h,
+                    aumid: identity.aumid.as_deref(),
+                    exe: identity.exe.as_deref(),
+                    in_start_menu: self.apps[identity].in_start_menu,
+                }
+            })
+            .collect();
+        let mut favorite_windows = HashMap::new();
+        let favorites = self
+            .settings
+            .favorites()
+            .into_iter()
+            .map(|favorite| {
+                let shortcut = shortcut(&mut self.shortcuts, &self.icons, &favorite.id);
+                let windows = windows_of(&favorite.id, shortcut.exe.as_deref(), &candidates);
+                let info = FavoriteInfo {
+                    icon: shortcut.icon.clone(),
+                    open: !windows.is_empty(),
+                    active: windows.contains(&(active.0 as isize)),
+                    id: favorite.id.clone(),
+                    name: favorite.name,
+                };
+                favorite_windows.insert(favorite.id, windows);
+                info
+            })
+            .collect();
+        *self.favorite_windows.lock().unwrap() = favorite_windows;
+        Snapshot { favorites, windows, locked, away }
     }
 
-    fn app(&mut self, hwnd: HWND) -> &App {
-        let identity = identity::of_window(hwnd);
-        let icons = &self.icons;
-        self.apps.entry(identity).or_insert_with_key(|identity| App {
+    /// Ricava nome e icona dell'app la prima volta che la si incontra.
+    fn learn(&mut self, hwnd: HWND, identity: &Identity) {
+        if self.apps.contains_key(identity) {
+            return;
+        }
+        let app = App {
             name: identity.display_name(),
             icon: identity
                 .shell_item()
                 .and_then(|item| icon::from_shell_item(&item))
                 .or_else(|| icon::from_window(hwnd))
-                .map(|png| icons.insert(&png)),
-        })
+                .map(|png| self.icons.insert(&png)),
+            in_start_menu: identity.start_menu_item().is_some(),
+        };
+        self.apps.insert(identity.clone(), app);
     }
+}
+
+fn hwnd(window: isize) -> HWND {
+    HWND(window as *mut c_void)
+}
+
+fn shortcut<'a>(known: &'a mut HashMap<String, Shortcut>, icons: &IconStore, id: &str) -> &'a Shortcut {
+    known.entry(id.to_owned()).or_insert_with(|| {
+        let item = start_menu::item(id);
+        Shortcut {
+            exe: item.as_ref().and_then(start_menu::target_exe),
+            icon: item.as_ref().and_then(icon::from_shell_item).map(|png| icons.insert(&png)),
+        }
+    })
 }
 
 /// Le finestre che comparirebbero nella barra delle applicazioni.

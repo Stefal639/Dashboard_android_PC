@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <title>DashboardPC</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="main.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>App sulla dashboard</h1>
+    <p id="status" role="status"></p>
+  </header>
+  <p id="error" role="alert" hidden></p>
+  <main>
+    <section aria-labelledby="chosen-title">
+      <h2 id="chosen-title">Sul telefono</h2>
+      <p class="hint">Trascina per cambiare l'ordine, oppure usa Alt + freccia su o giù.</p>
+      <ol id="chosen"></ol>
+      <p id="empty" class="empty" hidden>Nessuna app scelta. Aggiungile dall'elenco accanto.</p>
+    </section>
+    <section aria-labelledby="all-title">
+      <h2 id="all-title">App installate</h2>
+      <input id="search" type="search" placeholder="Cerca un'app" aria-label="Cerca un'app" autocomplete="off" spellcheck="false">
+      <ul id="all"></ul>
+      <p id="none" class="empty">Caricamento…</p>
+    </section>
+  </main>
+</body>
+</html>

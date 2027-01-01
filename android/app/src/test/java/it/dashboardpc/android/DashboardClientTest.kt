@@ -72,6 +72,7 @@ class DashboardClientTest {
             if ("hello" in text) {
                 send("""{"type":"ready","pc_name":"PC"}""")
                 send("""{"type":"icon","id":"i","png":"AQI="}""")
+                send("""{"type":"favorites","items":[{"id":"X","name":"Excel","icon":null,"open":false,"active":false}]}""")
                 send("""{"type":"windows","items":[{"id":5,"title":"T","app":"A","icon":"i","active":true,"minimized":false,"futuro":1}]}""")
             }
         }
@@ -84,9 +85,13 @@ class DashboardClientTest {
         assertEquals(WindowInfo(5, "T", "A", "i", active = true, minimized = false), state.windows.single())
         assertEquals(listOf<Byte>(1, 2), state.icons.getValue("i").toList())
 
-        assertEquals("""{"type":"hello","version":1,"device":"Tel","token":"t"}""", pc.received.poll(5, TimeUnit.SECONDS))
+        assertEquals("""{"type":"hello","version":2,"device":"Tel","token":"t"}""", pc.received.poll(5, TimeUnit.SECONDS))
         client.send(ClientMessage.Activate(5))
         assertEquals("""{"type":"activate","id":5}""", pc.received.poll(5, TimeUnit.SECONDS))
+
+        client.open(state.favorites.single(), newWindow = false)
+        assertEquals("""{"type":"open","id":"X","new_window":false}""", pc.received.poll(5, TimeUnit.SECONDS))
+        assertEquals("Avvio di Excel…", client.state.value.notice?.text)
         job.cancel()
     }
 }

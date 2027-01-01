@@ -1,8 +1,8 @@
 use dashboard_pc::desktop::{Action, Desktop, IconStore, Snapshot};
 use dashboard_pc::pairing::Pairing;
-use dashboard_pc::protocol::{ClientMessage, ServerMessage, WindowInfo, VERSION};
+use dashboard_pc::protocol::{ClientMessage, FavoriteInfo, ServerMessage, WindowInfo, VERSION};
 use dashboard_pc::server::Server;
-use dashboard_pc::settings::Settings;
+use dashboard_pc::settings::{Favorite, Settings};
 use futures_util::{SinkExt, StreamExt};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -17,6 +17,7 @@ struct FakeDesktop {
     state: watch::Sender<Arc<Snapshot>>,
     icons: IconStore,
     calls: Mutex<Vec<(Action, i64)>>,
+    opened: Mutex<Vec<(String, bool)>>,
 }
 
 impl Desktop for FakeDesktop {
@@ -29,6 +30,10 @@ impl Desktop for FakeDesktop {
     fn perform(&self, action: Action, window: i64) -> Result<(), String> {
         self.calls.lock().unwrap().push((action, window));
         if action == Action::Close { Err("no".into()) } else { Ok(()) }
+    }
+    fn open(&self, favorite: &str, new_window: bool) -> Result<(), String> {
+        self.opened.lock().unwrap().push((favorite.into(), new_window));
+        Ok(())
     }
 }
 
@@ -61,12 +66,14 @@ async fn start(name: &str) -> Fixture {
     let _ = std::fs::remove_file(&path);
     let icons = IconStore::default();
     let icon = icons.insert(b"png");
-    let snapshot = Snapshot { windows: vec![window(1, &icon), window(2, &icon)], ..Default::default() };
+    let favorite =
+        FavoriteInfo { id: "Excel".into(), name: "Excel".into(), icon: Some(icon.clone()), open: false, active: false };
+    let snapshot = Snapshot { favorites: vec![favorite], windows: vec![window(1, &icon), window(2, &icon)], ..Default::default() };
     let codes = Arc::new(Mutex::new(Vec::new()));
     let sink = codes.clone();
     let server = Arc::new(Server {
-        desktop: FakeDesktop { state: watch::Sender::new(Arc::new(snapshot)), icons, calls: Default::default() },
-        settings: Settings::load(path.clone()).unwrap(),
+        desktop: FakeDesktop { state: watch::Sender::new(Arc::new(snapshot)), icons, calls: Default::default(), opened: Default::default() },
+        settings: Arc::new(Settings::load(path.clone()).unwrap()),
         pairing: Pairing::default(),
         pc_name: "PC".into(),
         show_code: Box::new(move |c| sink.lock().unwrap().push(c)),
@@ -120,8 +127,9 @@ async fn pairs_then_reconnects_with_token() {
     let mut phone = Phone::connect(&f, Some(token)).await;
     assert_eq!(phone.recv().await, Some(ServerMessage::Ready { pc_name: "PC".into() }));
     assert_eq!(phone.recv().await, Some(ServerMessage::Status { locked: false, away: false }));
-    // Le due finestre condividono l'icona, che viene inviata una volta sola.
+    // Preferita e finestre condividono l'icona, che viene inviata una volta sola.
     assert!(matches!(phone.recv().await, Some(ServerMessage::Icon { .. })));
+    assert!(matches!(phone.recv().await, Some(ServerMessage::Favorites { .. })));
     let Some(ServerMessage::Windows { items }) = phone.recv().await else { panic!() };
     assert_eq!(items.len(), 2);
 
@@ -153,8 +161,14 @@ async fn forwards_commands_and_updates() {
     assert_eq!(phone.recv().await, Some(ServerMessage::Error { message: "no".into() }));
     assert_eq!(*f.server.desktop.calls.lock().unwrap(), [(Action::Activate, 2), (Action::Close, 1)]);
 
+    phone.send(ClientMessage::Open { id: "Excel".into(), new_window: true }).await;
+    phone.send(ClientMessage::Open { id: "cmd.exe".into(), new_window: false }).await;
+    assert!(matches!(phone.recv().await, Some(ServerMessage::Error { .. })));
+    assert_eq!(*f.server.desktop.opened.lock().unwrap(), [("Excel".to_owned(), true)]);
+
     f.server.desktop.state.send_replace(Arc::new(Snapshot { locked: true, away: true, ..Default::default() }));
     assert_eq!(phone.recv().await, Some(ServerMessage::Status { locked: true, away: true }));
+    assert_eq!(phone.recv().await, Some(ServerMessage::Favorites { items: vec![] }));
     assert_eq!(phone.recv().await, Some(ServerMessage::Windows { items: vec![] }));
 }
 
@@ -168,4 +182,17 @@ async fn refuses_browsers_and_old_versions() {
     let mut phone = Phone(tokio_tungstenite::connect_async(&f.url).await.unwrap().0);
     phone.send(ClientMessage::Hello { version: 999, device: "Tel".into(), token: None }).await;
     assert_eq!(phone.recv().await, Some(ServerMessage::Incompatible { version: VERSION }));
+}
+
+#[test]
+fn favorites_survive_restart_without_duplicates() {
+    let path = std::env::temp_dir().join(format!("dashboard-{}-fav.json", std::process::id()));
+    // Un file della versione precedente non ha ancora le preferite.
+    std::fs::write(&path, r#"{"devices":[]}"#).unwrap();
+    let favorite = |id: &str| Favorite { id: id.into(), name: id.to_uppercase() };
+    let settings = Settings::load(path.clone()).unwrap();
+    assert!(settings.favorites().is_empty());
+    settings.set_favorites(vec![favorite("b"), favorite("a"), favorite("b")]).unwrap();
+    assert_eq!(Settings::load(path.clone()).unwrap().favorites(), [favorite("b"), favorite("a")]);
+    std::fs::remove_file(path).unwrap();
 }

@@ -25,10 +25,11 @@ class DashboardScreenTest {
     val compose = createComposeRule()
 
     private val sent = mutableListOf<ClientMessage>()
+    private val opened = mutableListOf<Pair<String, Boolean>>()
     private var dimmed = false
 
     private fun show(state: DashboardState) =
-        compose.setContent { DashboardApp(state, sent::add, {}, { dimmed = it }) }
+        compose.setContent { DashboardApp(state, sent::add, { f, new -> opened += f.id to new }, {}, { dimmed = it }) }
 
     private fun screenshot(name: String) {
         val file = File("build/screenshots/$name.png").apply { parentFile!!.mkdirs() }
@@ -42,6 +43,13 @@ class DashboardScreenTest {
     private val ready = DashboardState(
         phase = Phase.Ready,
         pcName = "UFFICIO",
+        favorites = listOf(
+            FavoriteInfo("inv", "Autodesk Inventor", null, open = true, active = true),
+            FavoriteInfo("xls", "Excel", null, open = true, active = false),
+            FavoriteInfo("out", "Outlook", null, open = true, active = false),
+            FavoriteInfo("calc", "Calcolatrice", null, open = false, active = false),
+            FavoriteInfo("teams", "Teams", null, open = false, active = false),
+        ),
         windows = listOf(
             WindowInfo(1, "Staffa.ipt", "Autodesk Inventor", null, active = true, minimized = false),
             WindowInfo(2, "Preventivo 2027 revisione finale.xlsx", "Excel", null, active = false, minimized = false),
@@ -62,6 +70,14 @@ class DashboardScreenTest {
         compose.onNodeWithText("Chiudi").performClick()
         compose.onNodeWithText("Nuova scheda").assertExists()
         assertEquals(listOf(ClientMessage.Activate(3), ClientMessage.Close(4)), sent)
+    }
+
+    @Test
+    fun favoritesOpenOrStartNewWindow() {
+        show(ready)
+        compose.onNodeWithText("Calcolatrice").performClick()
+        compose.onNodeWithText("Teams").performTouchInput { longClick() }
+        assertEquals(listOf("calc" to false, "teams" to true), opened)
     }
 
     @Test
