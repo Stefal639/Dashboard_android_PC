@@ -6,7 +6,7 @@ import kotlinx.serialization.json.Json
 import java.time.Instant
 
 /** Messaggi scambiati con il PC. Il corrispondente Rust è in `protocol.rs`. */
-const val PROTOCOL_VERSION = 6
+const val PROTOCOL_VERSION = 7
 
 val protocolJson = Json {
     ignoreUnknownKeys = true
@@ -75,6 +75,16 @@ sealed interface ClientMessage {
     @Serializable
     @SerialName("lock")
     data object Lock : ClientMessage
+
+    /** Chiede la sfida per sbloccare il PC. */
+    @Serializable
+    @SerialName("unlock_request")
+    data object UnlockRequest : ClientMessage
+
+    /** Password cifrata con [UnlockCrypto], in base64. */
+    @Serializable
+    @SerialName("unlock")
+    data class Unlock(val message: String) : ClientMessage
 }
 
 @Serializable
@@ -158,6 +168,23 @@ sealed interface ServerMessage {
     @Serializable
     @SerialName("wifi")
     data class Wifi(val info: WifiInfo? = null) : ServerMessage
+
+    /** Chiave con cui cifrare la password di Windows; `null` se lo sblocco è disattivato. */
+    @Serializable
+    @SerialName("unlock_key")
+    data class UnlockKey(val key: String? = null) : ServerMessage
+
+    /** `null` se la schermata di blocco del PC non è ancora pronta. */
+    @Serializable
+    @SerialName("unlock_challenge")
+    data class UnlockChallenge(val challenge: String? = null) : ServerMessage
+
+    @Serializable
+    @SerialName("unlock_failed")
+    data class UnlockFailed(
+        @SerialName("wrong_password") val wrongPassword: Boolean,
+        val message: String,
+    ) : ServerMessage
 
     @Serializable
     @SerialName("status")

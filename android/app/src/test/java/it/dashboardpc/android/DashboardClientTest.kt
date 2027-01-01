@@ -17,6 +17,8 @@ import okhttp3.tls.HeldCertificate
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.security.MessageDigest
+import java.security.interfaces.ECPublicKey
+import java.util.Base64
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
@@ -94,7 +96,7 @@ class DashboardClientTest {
         assertEquals(WindowInfo(5, "T", "A", "i", active = true, minimized = false), state.windows.single())
         assertEquals(listOf<Byte>(1, 2), state.icons.getValue("i").toList())
 
-        assertEquals("""{"type":"hello","version":6,"device":"Tel","token":"t"}""", pc.received.poll(5, TimeUnit.SECONDS))
+        assertEquals("""{"type":"hello","version":7,"device":"Tel","token":"t"}""", pc.received.poll(5, TimeUnit.SECONDS))
         assertEquals("Fiera", state.calendar!!.events.single().title)
         assertEquals("Asia/Tokyo", state.clock.zone.id)
         assertEquals(7_200_000.0, state.clock.aheadMs.toDouble(), 5_000.0)
@@ -104,6 +106,45 @@ class DashboardClientTest {
         client.open(state.favorites.single(), newWindow = false)
         assertEquals("""{"type":"open","id":"X","new_window":false}""", pc.received.poll(5, TimeUnit.SECONDS))
         assertEquals("Avvio di Excel…", client.state.value.notice?.text)
+        job.cancel()
+    }
+
+    @Test
+    fun unlocksWithTheChallengeAndForgetsTheWrongPassword() = runBlocking {
+        val pcKey = Base64.getEncoder().encodeToString(byteArrayOf(4) + with(UnlockCrypto.newKeyPair().public as ECPublicKey) {
+            listOf(w.affineX, w.affineY).map { it.toByteArray().takeLast(32).toByteArray().let { b -> ByteArray(32 - b.size) + b } }.reduce(ByteArray::plus)
+        })
+        var requests = 0
+        val pc = FakePc { text ->
+            when {
+                "hello" in text -> {
+                    send("""{"type":"ready","pc_name":"PC"}""")
+                    send("""{"type":"unlock_key","key":"$pcKey"}""")
+                    send("""{"type":"status","locked":true,"away":true}""")
+                }
+                // La prima volta la schermata di blocco non è ancora pronta.
+                "unlock_request" in text -> {
+                    val challenge = if (requests++ == 0) "null" else "\"${Base64.getEncoder().encodeToString(ByteArray(32))}\""
+                    send("""{"type":"unlock_challenge","challenge":$challenge}""")
+                }
+                "\"unlock\"" in text -> send("""{"type":"unlock_failed","wrong_password":true,"message":"Errata"}""")
+            }
+        }
+        val server = MockWebServer()
+        server.enqueue(MockResponse().withWebSocketUpgrade(pc))
+        val client = DashboardClient(server.wsUrl(), "Tel", Store("t"))
+        var forgotten = false
+        client.onWrongPassword = { forgotten = true }
+        val job = launch(Dispatchers.Default) { client.run() }
+        client.await { it.locked && it.unlockKey == pcKey }
+
+        val password = "segreta".toByteArray()
+        client.unlock(password)
+        assertEquals("va azzerata", ByteArray(7).toList(), password.toList())
+        client.await { it.notice?.text == "Errata" }
+        assertEquals(true, forgotten)
+        assertEquals(2, requests)
+        assertEquals(true, pc.received.none { "segreta" in it })
         job.cancel()
     }
 

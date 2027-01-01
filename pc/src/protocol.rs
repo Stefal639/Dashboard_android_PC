@@ -4,7 +4,7 @@
 use crate::wifi::WifiInfo;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -57,6 +57,12 @@ pub enum ClientMessage {
     ShowDesktop,
     /// Blocca il PC, come Win+L.
     Lock,
+    /// Chiede la sfida per sbloccare il PC.
+    UnlockRequest,
+    /// Password cifrata per la schermata di blocco, in base64 (`unlock/src/crypto.rs`).
+    Unlock {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -91,6 +97,11 @@ pub enum ServerMessage {
     Theme { accent: Option<String> },
     /// Sfondo del desktop, già sfumato: PNG in base64.
     Wallpaper { image: Option<String> },
+    /// Chiave con cui cifrare la password, in base64; `None` se lo sblocco è disattivato.
+    UnlockKey { key: Option<String> },
+    /// `None` se la schermata di blocco non è ancora pronta.
+    UnlockChallenge { challenge: Option<String> },
+    UnlockFailed { wrong_password: bool, message: String },
     Status { locked: bool, away: bool },
     Error { message: String },
 }

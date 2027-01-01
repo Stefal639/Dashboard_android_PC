@@ -13,8 +13,8 @@ android {
         applicationId = "it.dashboardpc.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.7.1"
+        versionCode = 9
+        versionName = "0.8.0"
     }
     signingConfigs {
         // Chiave di sviluppo condivisa nel repository (non è un segreto): senza,

@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -16,6 +17,9 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+
+private const val UNLOCK_LIMIT_MS = 20_000L
+private const val UNLOCK_RETRY_MS = 500L
 
 sealed interface Phase {
     data object Connecting : Phase
@@ -45,6 +49,8 @@ data class DashboardState(
     val accent: String? = null,
     /** Immagine già sfumata dello sfondo del desktop. */
     val wallpaper: ByteArray? = null,
+    /** Chiave del PC per lo sblocco con l'impronta, se attivo. */
+    val unlockKey: String? = null,
     val locked: Boolean = false,
     val away: Boolean = false,
     val notice: Notice? = null,
@@ -77,6 +83,10 @@ class DashboardClient(
         .pingInterval(5, TimeUnit.SECONDS)
         .build()
 
+    /** Chiamata se il PC rifiuta la password conservata. */
+    var onWrongPassword: () -> Unit = {}
+    private val challenges = Channel<String?>(Channel.CONFLATED)
+
     private val _state = MutableStateFlow(DashboardState())
     val state: StateFlow<DashboardState> = _state.asStateFlow()
 
@@ -107,6 +117,39 @@ class DashboardClient(
         if (newWindow || !favorite.open) {
             _state.update { it.copy(notice = Notice("Avvio di ${favorite.name}…", isError = false)) }
         }
+    }
+
+    fun notify(text: String, isError: Boolean = true) = _state.update { it.copy(notice = Notice(text, isError)) }
+
+    /** Consegna la password alla schermata di blocco del PC, poi la azzera. */
+    suspend fun unlock(password: ByteArray) {
+        try {
+            val key = state.value.unlockKey ?: return
+            val challenge = withTimeoutOrNull(UNLOCK_LIMIT_MS) { challenge() }
+            if (challenge == null) {
+                if (state.value.locked) notify("Il PC non risponde: sbloccalo dalla tastiera")
+                return
+            }
+            val decoder = Base64.getDecoder()
+            val message = UnlockCrypto.seal(password, decoder.decode(key), decoder.decode(challenge))
+            send(ClientMessage.Unlock(Base64.getEncoder().encodeToString(message)))
+        } finally {
+            password.fill(0)
+        }
+    }
+
+    /** Insiste finché la schermata di blocco non è pronta; `null` se nel frattempo il PC si sblocca. */
+    private suspend fun challenge(): String? {
+        var explained = false
+        while (state.value.locked) {
+            challenges.tryReceive()
+            send(ClientMessage.UnlockRequest)
+            withTimeoutOrNull(UNLOCK_RETRY_MS * 4) { challenges.receive() }?.let { return it }
+            if (!explained) notify("Premi un tasto sulla tastiera del PC", isError = false)
+            explained = true
+            delay(UNLOCK_RETRY_MS)
+        }
+        return null
     }
 
     fun clearNotice(notice: Notice) =
@@ -167,6 +210,8 @@ class DashboardClient(
         when (message) {
             is ServerMessage.Paired -> pairing.token = message.token
             is ServerMessage.Wifi -> pairing.wifi = message.info
+            is ServerMessage.UnlockChallenge -> challenges.trySend(message.challenge)
+            is ServerMessage.UnlockFailed -> if (message.wrongPassword) onWrongPassword()
             else -> {}
         }
         _state.update {
@@ -176,7 +221,9 @@ class DashboardClient(
                     if (it.phase is Phase.Pairing) it else it.copy(phase = Phase.Pairing())
                 is ServerMessage.PairFailed -> it.copy(phase = Phase.Pairing(message.message))
                 ServerMessage.Unpaired -> it.copy(phase = Phase.NeedsCable)
-                is ServerMessage.Paired, is ServerMessage.Wifi -> it
+                is ServerMessage.Paired, is ServerMessage.Wifi, is ServerMessage.UnlockChallenge -> it
+                is ServerMessage.UnlockKey -> it.copy(unlockKey = message.key)
+                is ServerMessage.UnlockFailed -> it.copy(notice = Notice(message.message))
                 is ServerMessage.Panel -> it.copy(panel = message.panel)
                 is ServerMessage.Media -> it.copy(track = message.track)
                 is ServerMessage.Cover ->

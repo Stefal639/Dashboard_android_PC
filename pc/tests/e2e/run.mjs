@@ -4,6 +4,7 @@
 // Scrive nel registro di sistema: pensato per le macchine temporanee della CI.
 import assert from "node:assert/strict";
 import { execFileSync, execSync, spawn } from "node:child_process";
+import { createCipheriv, createECDH, hkdfSync } from "node:crypto";
 import { createServer } from "node:http";
 import { copyFileSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -85,7 +86,7 @@ try {
   });
   const send = (message) => phone.send(JSON.stringify(message));
   await new Promise((r) => phone.once("open", r));
-  send({ type: "hello", version: 6, device: "prova", token: null });
+  send({ type: "hello", version: 7, device: "prova", token: null });
   const code = await until("codice", async () =>
     (await page.locator("#status").textContent()).match(/(\d{3}) (\d{3})/)?.slice(1).join(""),
   );
@@ -204,7 +205,7 @@ try {
   const found256 = wireless._socket.getPeerCertificate().fingerprint256.replaceAll(":", "").toLowerCase();
   assert.equal(found256, wifi.fingerprint);
   const answer = new Promise((r) => wireless.once("message", (data) => r(JSON.parse(data))));
-  wireless.send(JSON.stringify({ type: "hello", version: 6, device: "prova", token: last.paired.token }));
+  wireless.send(JSON.stringify({ type: "hello", version: 7, device: "prova", token: last.paired.token }));
   assert.equal((await answer).type, "ready");
   wireless.close();
 
@@ -228,10 +229,57 @@ try {
   send({ type: "show_desktop" });
   await until("finestre riportate", () => last.windows.items.some((w) => !w.minimized));
 
-  // Per ultimo, perché dopo il blocco la sessione non è più utilizzabile.
+  // --- Blocco, e sblocco vero con la password cifrata come fa il telefono ---
+  const password = `Prova-${Date.now()}-è€`;
+  const powershell = (script) => execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8" }).trim();
+  powershell(`Set-LocalUser -Name $env:USERNAME -Password (ConvertTo-SecureString '${password}' -AsPlainText -Force)`);
+  // Solo i server chiedono Ctrl+Alt+Canc prima dell'accesso.
+  const policies = "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System";
+  execFileSync("reg", ["add", policies, "/v", "DisableCAD", "/t", "REG_DWORD", "/d", "1", "/f"]);
+  const sid = powershell("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value");
+  execFileSync(exe, ["--installa-sblocco", sid]);
+  const pc = Buffer.from(await until("chiave per lo sblocco", () => last.unlock_key?.key), "base64");
+  assert.equal(pc.length, 65);
+  await page.locator("#unlock:checked").waitFor({ state: "attached" });
+
+  const seal = (text, challenge) => {
+    const phoneKey = createECDH("prime256v1");
+    const phonePublic = phoneKey.generateKeys();
+    const info = Buffer.concat([Buffer.from("DashboardPC sblocco v1"), pc, phonePublic]);
+    const key = Buffer.from(hkdfSync("sha256", phoneKey.computeSecret(pc), challenge, info, 32));
+    const plain = Buffer.alloc(512);
+    plain.writeUInt16BE(Buffer.byteLength(text));
+    plain.write(text, 2, "utf8");
+    const cipher = createCipheriv("aes-256-gcm", key, Buffer.alloc(12));
+    return Buffer.concat([Buffer.from([1]), phonePublic, cipher.update(plain), cipher.final(), cipher.getAuthTag()]);
+  };
+  const challenge = () =>
+    until("schermata di blocco pronta", async () => {
+      delete last.unlock_challenge;
+      send({ type: "unlock_request" });
+      return (await until("sfida", () => last.unlock_challenge)).challenge;
+    });
+  const trace = () => console.log("passi:", powershell("(Get-ItemProperty HKLM:\\SOFTWARE\\DashboardPC\\Sblocco).Traccia"));
   send({ type: "lock" });
-  const locked = await until("PC bloccato", () => last.status.locked, 10000).catch(() => false);
-  console.log("blocco del PC:", locked ? "riuscito" : "non verificabile su questa macchina");
+  await until("PC bloccato", () => last.status.locked, 10000);
+  console.log("blocco del PC: riuscito");
+  try {
+    const attempt = async (text) => {
+      const message = seal(text, Buffer.from(await challenge(), "base64")).toString("base64");
+      send({ type: "unlock", message });
+    };
+    await attempt("sbagliata");
+    await until("password errata", () => last.unlock_failed?.wrong_password);
+    assert(last.status.locked);
+    await attempt(password);
+    await until("PC sbloccato", () => !last.status.locked);
+    console.log("sblocco del PC: riuscito");
+  } finally {
+    trace();
+  }
+  assert(!log().includes(password), "la password non deve finire nel log");
+  execFileSync(exe, ["--rimuovi-sblocco"]);
+  await until("sblocco disattivato", () => last.unlock_key.key === null);
   console.log("OK");
 } catch (error) {
   console.error(error);

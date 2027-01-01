@@ -147,10 +147,11 @@ impl Watcher {
         let locked = is_locked();
         let away = locked || idle_time() > AWAY_AFTER;
         let Theme { accent, wallpaper } = self.links.theme.lock().unwrap().clone();
+        let unlock_key = super::unlock::key();
         if locked {
             self.links.inventor.set_foreground(false);
             // A PC bloccato i titoli delle finestre non devono restare visibili.
-            return Snapshot { accent, wallpaper, locked, away, ..Default::default() };
+            return Snapshot { accent, wallpaper, unlock_key, locked, away, ..Default::default() };
         }
 
         let current = task_windows();
@@ -228,7 +229,7 @@ impl Watcher {
         let media::State { track, cover, volume, capture } = self.links.media.state();
         // In riunione si può stare a lungo senza toccare il mouse.
         let away = away && capture == Default::default();
-        Snapshot { favorites, windows, panel, track, cover, volume, capture, accent, wallpaper, locked, away }
+        Snapshot { favorites, windows, panel, track, cover, volume, capture, accent, wallpaper, unlock_key, locked, away }
     }
 
     /// I programmi aperti per cui si possono creare pulsanti.

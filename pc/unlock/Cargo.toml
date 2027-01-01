@@ -1,0 +1,48 @@
+[package]
+name = "dashboard-unlock"
+version = "0.1.0"
+edition = "2024"
+description = "Sblocco di Windows con l'impronta registrata sul telefono"
+
+[features]
+# Esporta le funzioni con cui Windows carica la DLL.
+dll = []
+
+[lib]
+name = "dashboard_unlock"
+
+[dependencies]
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+getrandom = "0.3"
+hkdf = "0.12"
+p256 = { version = "0.13", default-features = false, features = ["arithmetic", "ecdh"] }
+sha2 = { version = "0.10", default-features = false }
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Security_Authentication_Identity",
+    "Win32_Security_Authorization",
+    "Win32_Security_Credentials",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_SystemServices",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
+windows-core = "0.62"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

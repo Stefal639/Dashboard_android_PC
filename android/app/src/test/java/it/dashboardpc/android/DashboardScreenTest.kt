@@ -8,12 +8,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
@@ -43,8 +45,9 @@ class DashboardScreenTest {
     private val opened = mutableListOf<Pair<String, Boolean>>()
     private var dimmed = false
 
-    private fun show(state: DashboardState) =
-        compose.setContent { DashboardApp(state, sent::add, { f, new -> opened += f.id to new }, {}, { dimmed = it }) }
+    private fun show(state: DashboardState, unlock: UnlockUi = UnlockUi()) = compose.setContent {
+        DashboardApp(state, sent::add, { f, new -> opened += f.id to new }, {}, { dimmed = it }, unlock)
+    }
 
     private fun screenshot(name: String) {
         val file = File("build/screenshots/$name.png").apply { parentFile!!.mkdirs() }
@@ -274,6 +277,37 @@ class DashboardScreenTest {
         compose.onRoot().performTouchInput { down(center); up() }
         compose.waitForIdle()
         assertEquals(false, dimmed)
+        assertEquals(emptyList<ClientMessage>(), sent)
+    }
+
+    @Test
+    fun tapOnTheLockedClockAsksForTheFingerprint() {
+        var started = 0
+        show(ready.copy(locked = true, away = true), UnlockUi(configured = true, start = { started++ }))
+        compose.waitForIdle()
+        compose.onRoot().performTouchInput { down(center); up() }
+        compose.waitForIdle()
+        assertEquals(1, started)
+        screenshot("sblocco")
+        compose.onNodeWithText("Sblocca con l'impronta").performClick()
+        assertEquals(2, started)
+    }
+
+    @Test
+    fun passwordIsTypedOnlyOnThePhone() {
+        val saved = mutableListOf<String>()
+        var declined = false
+        show(ready, UnlockUi(offered = true, save = saved::add, decline = { declined = true }))
+        compose.onNodeWithText("Salva").performClick()
+        assertEquals("vuota non si salva", emptyList<String>(), saved)
+        compose.onNodeWithContentDescription("Password di Windows").performTextInput("prova")
+        screenshot("password")
+        val shown = compose.onNodeWithContentDescription("Password di Windows").fetchSemanticsNode()
+        assertEquals("•".repeat(5), shown.config[SemanticsProperties.EditableText].text)
+        compose.onNodeWithText("Salva").performClick()
+        assertEquals(listOf("prova"), saved)
+        compose.onNodeWithText("Non ora").performClick()
+        assertEquals(true, declined)
         assertEquals(emptyList<ClientMessage>(), sent)
     }
 }

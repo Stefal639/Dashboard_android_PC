@@ -28,6 +28,8 @@ private const val USB_URL = "ws://127.0.0.1:38917"
 class DashboardViewModel(app: Application) : AndroidViewModel(app) {
     private val preferences = app.getSharedPreferences("dashboard", Context.MODE_PRIVATE)
 
+    val vault = UnlockVault(preferences)
+
     val client = DashboardClient(
         usbUrl = USB_URL,
         deviceName = "${Build.MANUFACTURER} ${Build.MODEL}",
@@ -61,6 +63,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) { model.client.run() }
         }
+        model.client.onWrongPassword = model.vault::forget
         setContent {
             // Telefono dedicato: il tasto indietro non deve chiudere la dashboard.
             BackHandler {}
@@ -71,8 +74,27 @@ class MainActivity : ComponentActivity() {
                 open = model.client::open,
                 clearNotice = model.client::clearNotice,
                 setDimmed = ::setDimmed,
+                unlock = unlockUi(state.unlockKey),
             )
         }
+    }
+
+    private fun unlockUi(pcKey: String?): UnlockUi {
+        val (client, vault) = model.client to model.vault
+        if (pcKey == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.P || !vault.isSupported(this)) return UnlockUi()
+        val configured = vault.isConfigured(pcKey)
+        return UnlockUi(
+            configured = configured,
+            offered = !configured && !vault.isDeclined(pcKey),
+            start = {
+                vault.reveal(this, { password -> lifecycleScope.launch { client.unlock(password) } }, client::notify)
+            },
+            save = { password ->
+                val done = { client.notify("Fatto: ora puoi sbloccare il PC con l'impronta", isError = false) }
+                vault.save(this, pcKey, password.toByteArray(), done, client::notify)
+            },
+            decline = { vault.decline(pcKey) },
+        )
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

@@ -4,6 +4,7 @@ pub mod autostart;
 pub mod camera_switch;
 mod capture;
 mod dispatch;
+mod elevation;
 pub mod http;
 mod icon;
 mod identity;
@@ -13,9 +14,10 @@ mod media;
 mod registry;
 pub mod start_menu;
 mod theme;
+pub mod unlock;
 mod watcher;
 
-use crate::desktop::{Action, Desktop, IconStore, MediaCommand, Snapshot};
+use crate::desktop::{Action, Desktop, IconStore, MediaCommand, Snapshot, UnlockError};
 use crate::panel::{self, ButtonAction, Command, Task};
 use crate::log;
 use crate::settings::Settings;
@@ -234,6 +236,14 @@ impl Desktop for WindowsDesktop {
             toggle_desktop()?;
         }
         Ok(())
+    }
+
+    fn unlock_challenge(&self) -> Option<String> {
+        unlock::challenge()
+    }
+
+    fn unlock(&self, message: &str) -> Result<(), UnlockError> {
+        unlock::unlock(message)
     }
 
     fn lock(&self) -> Result<(), String> {

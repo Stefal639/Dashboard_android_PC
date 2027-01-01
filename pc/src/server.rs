@@ -1,6 +1,6 @@
 //! Server WebSocket a cui si collega il telefono.
 
-use crate::desktop::{Action, Desktop, MediaCommand, Snapshot};
+use crate::desktop::{Action, Desktop, MediaCommand, Snapshot, UnlockError};
 use crate::calendar::{self, Calendars};
 use crate::log;
 use crate::pairing::{Outcome, Pairing};
@@ -223,6 +223,9 @@ impl<D: Desktop> Server<D> {
         // All'inizio il telefono non ha nulla di tutto questo: si invia solo se c'è.
         let empty = Snapshot::default();
         let before = old.unwrap_or(&empty);
+        if before.unlock_key != new.unlock_key {
+            send(ws, &ServerMessage::UnlockKey { key: new.unlock_key.clone() }).await?;
+        }
         if before.accent != new.accent {
             send(ws, &ServerMessage::Theme { accent: new.accent.clone() }).await?;
         }
@@ -265,6 +268,24 @@ impl<D: Desktop> Server<D> {
 
     async fn handle(&self, ws: &mut Socket<impl Stream>, message: ClientMessage) -> Result<()> {
         let snapshot = self.desktop.snapshot().borrow().clone();
+        match &message {
+            ClientMessage::UnlockRequest => {
+                let ready = || self.desktop.unlock_challenge().filter(|_| snapshot.locked);
+                let challenge = tokio::task::block_in_place(ready);
+                return send(ws, &ServerMessage::UnlockChallenge { challenge }).await;
+            }
+            ClientMessage::Unlock { message } => {
+                // Dopo un tentativo riuscito lo dirà lo stato del PC.
+                let failure = match tokio::task::block_in_place(|| self.desktop.unlock(message)) {
+                    Ok(()) => return Ok(()),
+                    Err(UnlockError::WrongPassword) => (true, "Password di Windows errata: andrà inserita di nuovo".into()),
+                    Err(UnlockError::Other(message)) => (false, message),
+                };
+                let (wrong_password, message) = failure;
+                return send(ws, &ServerMessage::UnlockFailed { wrong_password, message }).await;
+            }
+            _ => {}
+        }
         let result = if snapshot.locked {
             Err("Il PC è bloccato".to_owned())
         } else {
@@ -306,7 +327,10 @@ impl<D: Desktop> Server<D> {
                 }
                 ClientMessage::ShowDesktop => self.desktop.show_desktop(),
                 ClientMessage::Lock => self.desktop.lock(),
-                ClientMessage::Hello { .. } | ClientMessage::Pair { .. } => Ok(()),
+                ClientMessage::Hello { .. }
+                | ClientMessage::Pair { .. }
+                | ClientMessage::UnlockRequest
+                | ClientMessage::Unlock { .. } => Ok(()),
             })
         };
         if let Err(message) = result {

@@ -23,11 +23,13 @@ for (const tab of TABS) {
   });
 }
 
+/** Opzioni che chiedono il consenso dell'amministratore. */
+const ADMIN = ["camera_switch", "unlock"];
 let switching = false;
-for (const option of ["autostart", "wifi", "camera_switch"]) {
+for (const option of ["autostart", "wifi", "camera_switch", "unlock"]) {
   $(option).addEventListener("change", async () => {
     // Mentre Windows chiede il consenso la casella non deve tornare indietro.
-    if (option === "camera_switch") switching = true;
+    if (ADMIN.includes(option)) switching = true;
     $(option).disabled = true;
     try {
       await invoke(`set_${option}`, { enabled: $(option).checked });
@@ -36,7 +38,7 @@ for (const option of ["autostart", "wifi", "camera_switch"]) {
       showError(error);
     }
     $(option).disabled = false;
-    if (option === "camera_switch") switching = false;
+    if (ADMIN.includes(option)) switching = false;
     refresh().catch(showError);
   });
 }
@@ -55,7 +57,7 @@ async function refresh() {
   status.className = code ? "code" : state.connected ? "connected" : "";
   $("autostart").checked = state.autostart;
   $("wifi").checked = state.wifi;
-  if (!switching) $("camera_switch").checked = state.camera_switch;
+  if (!switching) for (const option of ADMIN) $(option).checked = state[option];
   $("wifi-address").textContent = state.wifi_address ? `Attivo all'indirizzo ${state.wifi_address}` : "";
   return state;
 }

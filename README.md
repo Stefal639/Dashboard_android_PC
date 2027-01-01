@@ -71,6 +71,11 @@ di amministratore. Senza, le app che la stanno già usando la mantengono (pulsan
 
 **Bloccare il PC:** scorri da sinistra a destra e premi il lucchetto.
 
+**Sbloccare il PC con l'impronta:** attiva *Sblocca il PC con l'impronta del telefono* nella scheda *Opzioni*
+(Windows chiede il permesso di amministratore), poi scrivi la password di Windows nell'app sul telefono. Da quel
+momento, a PC bloccato, tocca lo schermo del telefono e appoggia il dito. Serve la password dell'account: il PIN
+non basta. Se la cambi, disattiva e riattiva l'opzione. PIN e password continuano a funzionare come prima.
+
 **Mostrare il desktop:** il pulsante in alto a sinistra riduce a icona tutte le finestre, come Win+D;
 premuto di nuovo le riporta.
 
@@ -114,6 +119,12 @@ la porta 38918 con un collegamento cifrato; il telefono accetta solo il certific
 
 Gli indirizzi segreti dei calendari permettono a chiunque li conosca di leggerli. Restano solo sul PC, in
 `%APPDATA%\DashboardPC\config.json`. Per annullarne uno usa *Reimposta* nelle impostazioni di Google Calendar.
+
+La password per lo sblocco si digita solo sul telefono, che la conserva cifrata con una chiave utilizzabile
+solo dopo l'impronta. Al PC arriva cifrata per la schermata di blocco: DashboardPC la trasporta senza poterla
+leggere, e nessuno la salva su disco. Chiunque abbia un'impronta registrata sul telefono può sbloccare il PC.
+Per questa funzione si installa un componente in `C:\Program Files\DashboardPC`: disattiva l'opzione prima di
+disinstallare il programma. Se desse problemi, in modalità provvisoria Windows non lo carica.
 
 ## Compilazione
 

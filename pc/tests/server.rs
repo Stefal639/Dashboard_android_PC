@@ -1,4 +1,4 @@
-use dashboard_pc::desktop::{Action, Desktop, IconStore, MediaCommand, Snapshot};
+use dashboard_pc::desktop::{Action, Desktop, IconStore, MediaCommand, Snapshot, UnlockError};
 use dashboard_pc::calendar::{Calendars, FetchError};
 use dashboard_pc::pairing::Pairing;
 use dashboard_pc::protocol::{Capture, CaptureState, ClientMessage, FavoriteInfo, MediaAction, MediaInfo, PanelButton, PanelInfo, ServerMessage, WindowInfo, VERSION};
@@ -48,6 +48,17 @@ impl Desktop for FakeDesktop {
     fn show_desktop(&self) -> Result<(), String> {
         self.opened.lock().unwrap().push(("desktop".into(), false));
         Ok(())
+    }
+    fn unlock_challenge(&self) -> Option<String> {
+        Some("sfida".into())
+    }
+    fn unlock(&self, message: &str) -> Result<(), UnlockError> {
+        self.opened.lock().unwrap().push((message.into(), false));
+        match message {
+            "giusta" => Ok(()),
+            "sbagliata" => Err(UnlockError::WrongPassword),
+            _ => Err(UnlockError::Other("no".into())),
+        }
     }
     fn lock(&self) -> Result<(), String> {
         self.opened.lock().unwrap().push(("lock".into(), false));
@@ -393,6 +404,27 @@ async fn camera_can_be_blocked_only_while_offered() {
     assert!(matches!(phone.recv().await, Some(ServerMessage::Error { .. })));
     assert_eq!(*f.server.desktop.media.lock().unwrap(), [MediaCommand::BlockCamera(true)]);
     assert_eq!(*f.server.desktop.opened.lock().unwrap(), [("desktop".to_owned(), false), ("lock".to_owned(), false)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn relays_unlocking_only_while_locked() {
+    let f = start("unlock").await;
+    let token = f.server.settings.add_device("Tel").unwrap();
+    let mut phone = Phone::connect(&f, Some(token)).await;
+    phone.skip_initial_state().await;
+    phone.send(ClientMessage::UnlockRequest).await;
+    assert_eq!(phone.recv().await, Some(ServerMessage::UnlockChallenge { challenge: None }));
+
+    f.server.desktop.state.send_modify(|s| *s = Arc::new(Snapshot { unlock_key: Some("chiave".into()), locked: true, ..(**s).clone() }));
+    assert!(matches!(phone.recv().await, Some(ServerMessage::Status { locked: true, .. })));
+    assert_eq!(phone.recv().await, Some(ServerMessage::UnlockKey { key: Some("chiave".into()) }));
+    phone.send(ClientMessage::UnlockRequest).await;
+    assert_eq!(phone.recv().await, Some(ServerMessage::UnlockChallenge { challenge: Some("sfida".into()) }));
+    phone.send(ClientMessage::Unlock { message: "giusta".into() }).await;
+    phone.send(ClientMessage::Unlock { message: "sbagliata".into() }).await;
+    assert!(matches!(phone.recv().await, Some(ServerMessage::UnlockFailed { wrong_password: true, .. })));
+    phone.send(ClientMessage::Unlock { message: "altro".into() }).await;
+    assert_eq!(phone.recv().await, Some(ServerMessage::UnlockFailed { wrong_password: false, message: "no".into() }));
 }
 
 #[tokio::test(flavor = "multi_thread")]

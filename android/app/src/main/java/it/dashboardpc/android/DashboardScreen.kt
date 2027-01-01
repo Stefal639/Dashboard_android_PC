@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,6 +88,7 @@ fun DashboardApp(
     open: (favorite: FavoriteInfo, newWindow: Boolean) -> Unit,
     clearNotice: (Notice) -> Unit,
     setDimmed: (Boolean) -> Unit,
+    unlock: UnlockUi = UnlockUi(),
 ) {
     val accent = remember(state.accent) { parseAccent(state.accent) }
     CompositionLocalProvider(LocalAccent provides accent) {
@@ -107,25 +109,29 @@ fun DashboardApp(
                         "Aggiorna sia l'app sul telefono sia DashboardPC sul PC.",
                     )
                     is Phase.Pairing -> PairingScreen(phase) { send(ClientMessage.Pair(it)) }
-                    Phase.Ready -> ReadyScreen(state, send, open)
-                }
-                state.notice?.let { notice ->
-                    LaunchedEffect(notice) {
-                        delay(NOTICE_MS)
-                        clearNotice(notice)
-                    }
-                    Text(
-                        notice.text,
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .pill(if (notice.isError) Danger else TileActive)
-                            .padding(horizontal = 20.dp, vertical = 12.dp),
-                        color = TextPrimary,
-                        fontSize = 16.sp,
-                    )
+                    Phase.Ready -> ReadyScreen(state, send, open, unlock)
                 }
             }
-            IdleScreen(state, setDimmed) { ClockScreen(state.calendar, state.clock) }
+            IdleScreen(state, setDimmed, touched = { if (state.locked && unlock.configured) unlock.start() }) {
+                ClockScreen(state.calendar, state.clock)
+            }
+            // Sopra l'orologio, altrimenti durante lo sblocco non si vedrebbe.
+            state.notice?.let { notice ->
+                LaunchedEffect(notice) {
+                    delay(NOTICE_MS)
+                    clearNotice(notice)
+                }
+                Text(
+                    notice.text,
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(12.dp)
+                        .pill(if (notice.isError) Danger else TileActive)
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    color = TextPrimary,
+                    fontSize = 16.sp,
+                )
+            }
         }
     }
 }
@@ -165,6 +171,7 @@ private fun Wallpaper(png: ByteArray?) {
 private fun IdleScreen(
     state: DashboardState,
     setDimmed: (Boolean) -> Unit,
+    touched: () -> Unit,
     content: @Composable () -> Unit,
 ) {
     val delayMs = when {
@@ -173,6 +180,7 @@ private fun IdleScreen(
         else -> null
     }
     var dimmed by remember { mutableStateOf(false) }
+    val currentTouched by rememberUpdatedState(touched)
     var touches by remember { mutableIntStateOf(0) }
     LaunchedEffect(delayMs) {
         dimmed = false
@@ -195,7 +203,7 @@ private fun IdleScreen(
             Modifier
                 .fillMaxSize()
                 .background(Color.Black)
-                .pointerInput(Unit) { detectTapGestures { touches++ } },
+                .pointerInput(Unit) { detectTapGestures { touches++; currentTouched() } },
         ) { content() }
     }
 }
@@ -218,9 +226,18 @@ private fun ReadyScreen(
     state: DashboardState,
     send: (ClientMessage) -> Unit,
     open: (FavoriteInfo, Boolean) -> Unit,
+    unlock: UnlockUi,
 ) {
+    if (state.locked && unlock.configured) {
+        LockedScreen(state.pcName, unlock.start)
+        return
+    }
     if (state.locked) {
         Message("${state.pcName} è bloccato", "Sblocca il PC per usare la dashboard.")
+        return
+    }
+    if (unlock.offered) {
+        UnlockSetupScreen(unlock)
         return
     }
     LockSwipe(lock = { send(ClientMessage.Lock) }) {

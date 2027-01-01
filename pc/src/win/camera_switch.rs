@@ -6,7 +6,7 @@
 //! Windows con argomenti fissi: chi le avvia può solo spegnere e riaccendere le
 //! videocamere, non eseguire altro.
 
-use super::com_thread;
+use super::{com_thread, elevation};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
@@ -15,20 +15,17 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_PROB, CM_PROB_DISABLED, CR_SUCCESS,
 };
 use windows::Win32::Devices::Properties::{DEVPKEY_Device_InstanceId, DEVPROPTYPE};
-use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
 use windows::Win32::Media::KernelStreaming::KSCATEGORY_VIDEO_CAMERA;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::TaskScheduler::{
     ITaskFolder, ITaskService, TASK_CREATE_OR_UPDATE, TASK_LOGON_SERVICE_ACCOUNT, TaskScheduler,
 };
-use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-use windows::core::{BSTR, HSTRING, PCWSTR, Result, w};
+use windows::core::{BSTR, HSTRING, Result};
 
-pub const INSTALL: &str = "--autorizza-videocamera";
-pub const REMOVE: &str = "--revoca-videocamera";
+const INSTALL: &str = "--autorizza-videocamera";
+const REMOVE: &str = "--revoca-videocamera";
 
 const FOLDER: &str = "DashboardPC";
 const OFF: &str = "Spegni videocamera";
@@ -56,33 +53,7 @@ pub fn run_as_admin(arguments: &[String]) -> Option<i32> {
 
 /// Mostra la richiesta di consenso di Windows e attende che sia tutto pronto.
 pub fn request(enabled: bool) -> std::result::Result<(), String> {
-    let failed = |e: windows::core::Error| {
-        if e.code() == ERROR_CANCELLED.to_hresult() {
-            "Autorizzazione annullata".to_owned()
-        } else {
-            format!("Autorizzazione non riuscita: {}", e.message())
-        }
-    };
-    let program = std::env::current_exe().map_err(|e| e.to_string())?;
-    let code = com_thread(move || unsafe {
-        let (file, arguments) = (HSTRING::from(program.as_path()), HSTRING::from(if enabled { INSTALL } else { REMOVE }));
-        let mut info = SHELLEXECUTEINFOW {
-            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_NOCLOSEPROCESS,
-            lpVerb: w!("runas"),
-            lpFile: PCWSTR(file.as_ptr()),
-            lpParameters: PCWSTR(arguments.as_ptr()),
-            ..Default::default()
-        };
-        ShellExecuteExW(&mut info)?;
-        let mut code = 1;
-        WaitForSingleObject(info.hProcess, INFINITE);
-        let result = GetExitCodeProcess(info.hProcess, &mut code);
-        let _ = CloseHandle(info.hProcess);
-        result.map(|()| code)
-    })
-    .map_err(failed)?;
-    match code {
+    match elevation::run(if enabled { INSTALL } else { REMOVE })? {
         0 => Ok(()),
         2 => Err("Nessuna videocamera collegata: collegala e riprova".into()),
         _ => Err("Windows non ha permesso di completare l'operazione".into()),

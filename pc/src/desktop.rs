@@ -23,6 +23,13 @@ pub enum MediaCommand {
     BlockCamera(bool),
 }
 
+/// Perché il PC non si è sbloccato.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UnlockError {
+    WrongPassword,
+    Other(String),
+}
+
 /// Stato del PC in un dato momento.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
@@ -38,6 +45,8 @@ pub struct Snapshot {
     pub accent: Option<String>,
     /// Sfondo del desktop già sfumato, in base64.
     pub wallpaper: Option<Arc<str>>,
+    /// Chiave pubblica per lo sblocco con l'impronta, in base64; `None` se disattivato.
+    pub unlock_key: Option<String>,
     pub locked: bool,
     /// Nessuno sta usando il PC: il telefono può oscurare lo schermo.
     pub away: bool,
@@ -77,6 +86,10 @@ pub trait Desktop: Send + Sync + 'static {
     fn media(&self, command: MediaCommand) -> Result<(), String>;
     /// Riduce a icona tutte le finestre, o le riporta.
     fn show_desktop(&self) -> Result<(), String>;
+    /// Sfida per il prossimo sblocco, in base64; `None` se la schermata di blocco non è pronta.
+    fn unlock_challenge(&self) -> Option<String>;
+    /// Consegna alla schermata di blocco il messaggio cifrato del telefono.
+    fn unlock(&self, message: &str) -> Result<(), UnlockError>;
     /// Blocca il PC.
     fn lock(&self) -> Result<(), String>;
 }
