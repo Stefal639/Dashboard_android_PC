@@ -17,13 +17,14 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal
       - run: cargo test --locked --target x86_64-pc-windows-msvc
-      - run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - run: cargo build --release --locked --target x86_64-pc-windows-msvc --features e2e
       - name: Prova completa con il programma vero
         working-directory: pc/tests/e2e
         timeout-minutes: 5
         run: |
           npm ci
           node run.mjs ../../target/x86_64-pc-windows-msvc/release/DashboardPC.exe
+      - run: cargo build --release --locked --target x86_64-pc-windows-msvc
       - uses: actions/upload-artifact@v4
         with:
           name: DashboardPC-Windows

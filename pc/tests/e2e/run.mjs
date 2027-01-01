@@ -1,6 +1,6 @@
 // Prova completa su Windows: avvia DashboardPC.exe, sceglie un'app dalla finestra
 // di configurazione e la comanda come farebbe il telefono.
-// Uso: node run.mjs <percorso di DashboardPC.exe>
+// Uso: node run.mjs <DashboardPC.exe compilato con --features e2e>
 import assert from "node:assert/strict";
 import { execSync, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
@@ -11,11 +11,7 @@ import WebSocket from "ws";
 
 const exe = process.argv[2];
 const appData = mkdtempSync(join(tmpdir(), "dashboard-"));
-const env = {
-  ...process.env,
-  APPDATA: appData,
-  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9333",
-};
+const env = { ...process.env, APPDATA: appData };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function until(what, check, ms = 30000) {

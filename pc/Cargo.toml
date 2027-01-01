@@ -5,6 +5,10 @@ edition = "2024"
 build = "build.rs"
 default-run = "DashboardPC"
 
+[features]
+# Solo per tests/e2e: apre la porta di controllo della finestra di configurazione.
+e2e = []
+
 [lib]
 name = "dashboard_pc"
 

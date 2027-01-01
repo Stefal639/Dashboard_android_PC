@@ -173,7 +173,10 @@ fn open_settings(app: &AppHandle) {
             let _ = window.set_focus();
             return;
         }
-        let window = WebviewWindowBuilder::new(&app, SETTINGS_WINDOW, WebviewUrl::default())
+        let builder = WebviewWindowBuilder::new(&app, SETTINGS_WINDOW, WebviewUrl::default());
+        #[cfg(feature = "e2e")]
+        let builder = builder.additional_browser_args("--remote-debugging-port=9333 --remote-allow-origins=*");
+        let window = builder
             .title("DashboardPC")
             .inner_size(940.0, 640.0)
             .min_inner_size(680.0, 440.0)
