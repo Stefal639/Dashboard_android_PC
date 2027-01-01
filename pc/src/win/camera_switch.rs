@@ -2,14 +2,13 @@
 //! Gestione dispositivi, perciò sparisce anche alle app che la stanno usando.
 //!
 //! Serve l'amministratore. Per non chiederlo a ogni tocco, l'utente autorizza una
-//! volta sola la creazione di due attività pianificate che eseguono `pnputil` di
-//! Windows con argomenti fissi: chi le avvia può solo spegnere e riaccendere le
-//! videocamere, non eseguire altro. Prima di spegnerle si ferma il servizio con cui
-//! Windows le distribuisce alle app: finché le tiene aperte può rifiutare.
+//! volta sola la creazione di due attività pianificate che eseguono comandi di Windows
+//! con argomenti fissi: chi le avvia può solo spegnere e riaccendere le videocamere.
 
 use super::{com_thread, elevation};
 use crate::log;
 use std::collections::BTreeSet;
+use std::os::windows::process::CommandExt;
 use std::time::{Duration, Instant};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_DEVNODE_STATUS_FLAGS, CM_Enable_DevNode, CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_DevNode_Status,
@@ -19,12 +18,17 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 use windows::Win32::Devices::Properties::{DEVPKEY_Device_InstanceId, DEVPROPTYPE};
 use windows::Win32::Media::KernelStreaming::KSCATEGORY_VIDEO_CAMERA;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+use windows::Win32::System::Services::{
+    OpenSCManagerW, OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfigW, QueryServiceStatus, SC_MANAGER_CONNECT,
+    SERVICE_DISABLED, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_START_TYPE, SERVICE_STATUS,
+    SERVICE_STATUS_CURRENT_STATE, SERVICE_STOPPED,
+};
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::TaskScheduler::{
     ITaskFolder, ITaskService, TASK_CREATE_OR_UPDATE, TASK_LOGON_SERVICE_ACCOUNT, TaskScheduler,
 };
 use windows::Win32::System::Variant::VARIANT;
-use windows::core::{BSTR, HSTRING, Result};
+use windows::core::{BSTR, HSTRING, Owned, Result};
 
 const INSTALL: &str = "--autorizza-videocamera";
 const REMOVE: &str = "--revoca-videocamera";
@@ -36,6 +40,7 @@ const ON: &str = "Accendi videocamera";
 const ACCESS: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;IU)";
 /// Distribuisce alle app le immagini delle videocamere; riparte da solo quando serve.
 const SERVICE: &str = "FrameServer";
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const SWITCH_LIMIT: Duration = Duration::from_secs(10);
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 
@@ -125,9 +130,9 @@ fn task() -> Result<String> {
 }
 
 /// I dispositivi che si possono spegnere. Nessuno se l'autorizzazione è di una
-/// versione precedente, che non fermava il servizio: va chiesta di nuovo.
+/// versione precedente, che non spegneva il servizio: va chiesta di nuovo.
 pub fn covered() -> Vec<String> {
-    task().ok().filter(|xml| xml.contains(SERVICE)).map(|xml| devices_in(&xml)).unwrap_or_default()
+    task().ok().filter(|xml| xml.contains("taskkill")).map(|xml| devices_in(&xml)).unwrap_or_default()
 }
 
 /// Anche quelli autorizzati con una versione precedente.
@@ -143,18 +148,32 @@ fn devices_in(xml: &str) -> Vec<String> {
         .collect()
 }
 
-fn task_xml(option: &str, stop_service: bool, devices: &[String]) -> String {
+/// I comandi di Windows per spegnere o riaccendere. Finché un'app riceve immagini il
+/// dispositivo non si può disattivare, e le app si ricollegano subito: il servizio che le
+/// distribuisce va fermato e tenuto spento. Basta già questo a togliere la videocamera.
+fn commands(off: bool, devices: &[String]) -> Vec<(&'static str, String)> {
+    let devices = devices.iter().map(|id| ("pnputil", format!("{} \"{id}\"", if off { "/disable-device" } else { "/enable-device" })));
+    let mut list = vec![("sc", format!("config {SERVICE} start= {}", if off { "disabled" } else { "demand" }))];
+    if off {
+        list.push(("sc", format!("stop {SERVICE}")));
+        list.push(("taskkill", format!("/F /FI \"SERVICES eq {SERVICE}\"")));
+        // Un secondo di attesa: `timeout` non funziona senza una console.
+        list.push(("ping", "-n 2 127.0.0.1".into()));
+    }
+    list.extend(devices);
+    list
+}
+
+fn task_xml(off: bool, devices: &[String]) -> String {
     let mut buffer = [0u16; 260];
     let length = unsafe { GetSystemDirectoryW(Some(&mut buffer)) } as usize;
     let system = String::from_utf16_lossy(&buffer[..length]);
-    let stop = format!("<Exec><Command>{system}\\net.exe</Command><Arguments>stop {SERVICE} /y</Arguments></Exec>");
-    let actions: String = stop_service
-        .then_some(stop)
+    let actions: String = commands(off, devices)
         .into_iter()
-        .chain(devices.iter().map(|id| {
-            let id = id.replace('&', "&amp;");
-            format!(r#"<Exec><Command>{system}\pnputil.exe</Command><Arguments>{option} "{id}"</Arguments></Exec>"#)
-        }))
+        .map(|(program, arguments)| {
+            let arguments = arguments.replace('&', "&amp;");
+            format!("<Exec><Command>{system}\\{program}.exe</Command><Arguments>{arguments}</Arguments></Exec>")
+        })
         .collect();
     format!(
         r#"<?xml version="1.0"?>
@@ -177,10 +196,10 @@ pub fn install(devices: &[String]) -> Result<()> {
             Ok(folder) => folder,
             Err(_) => root.CreateFolder(&BSTR::from(FOLDER), &access)?,
         };
-        for (name, option) in [(ON, "/enable-device"), (OFF, "/disable-device")] {
+        for (name, off) in [(ON, false), (OFF, true)] {
             folder.RegisterTask(
                 &BSTR::from(name),
-                &BSTR::from(task_xml(option, name == OFF, &devices)),
+                &BSTR::from(task_xml(off, &devices)),
                 TASK_CREATE_OR_UPDATE.0,
                 &VARIANT::default(),
                 &VARIANT::default(),
@@ -194,6 +213,9 @@ pub fn install(devices: &[String]) -> Result<()> {
 
 /// Riaccende le videocamere e cancella le attività. Richiede l'amministratore.
 pub fn remove() -> Result<()> {
+    for (program, arguments) in commands(false, &[]) {
+        let _ = std::process::Command::new(program).args(arguments.split(' ')).creation_flags(CREATE_NO_WINDOW).output();
+    }
     for device in authorized() {
         if let Some(node) = node(&device) {
             unsafe { CM_Enable_DevNode(node, 0) };
@@ -217,7 +239,8 @@ pub fn describe(devices: &[String]) -> String {
     let result = com_thread(|| unsafe { folder()?.GetTask(&BSTR::from(OFF))?.LastTaskResult() });
     let result = result.map_or_else(|e| e.message(), |code| format!("{code:#x}"));
     let devices: Vec<String> = devices.iter().map(|d| format!("{d} spenta={:?}", is_disabled(d))).collect();
-    format!("[{}] esito dell'attività {result}", devices.join(", "))
+    let service = service_state().map_or_else(|e| e.message(), |(start, state)| format!("avvio {} stato {}", start.0, state.0));
+    format!("[{}] esito dell'attività {result}; servizio {service}", devices.join(", "))
 }
 
 /// Spegne o riaccende i dispositivi autorizzati.
@@ -227,13 +250,21 @@ pub fn switch(off: bool) -> std::result::Result<(), String> {
     run(if off { OFF } else { ON }).map_err(error)?;
     let start = Instant::now();
     let mut retried = false;
-    while devices.iter().filter_map(|d| is_disabled(d)).any(|disabled| disabled != off) {
+    loop {
+        let switched = devices.iter().filter_map(|d| is_disabled(d)).all(|disabled| disabled == off);
+        if switched && (off || !service_disabled()) {
+            return Ok(());
+        }
         if !retried && start.elapsed() > RETRY_AFTER {
+            log!("videocamera non {}: {}", if off { "spenta" } else { "riaccesa" }, describe(&devices));
+            if off && service_disabled() {
+                return Ok(()); // Il dispositivo resta acceso, ma le app non ne ricevono più nulla.
+            }
             retried = true;
             let _ = run(if off { OFF } else { ON });
         }
         if start.elapsed() > SWITCH_LIMIT {
-            log!("videocamera non {}: {}", if off { "spenta" } else { "riaccesa" }, describe(&devices));
+            log!("videocamera, rinuncia: {}", describe(&devices));
             if !off {
                 return Err("Windows non riesce a riaccendere la videocamera: scollegala e ricollegala, o riavvia il PC".into());
             }
@@ -243,5 +274,23 @@ pub fn switch(off: bool) -> std::result::Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Ok(())
+}
+
+/// Se il servizio delle videocamere è fermo e non può ripartire.
+pub fn service_disabled() -> bool {
+    service_state().is_ok_and(|(start, state)| start == SERVICE_DISABLED && state == SERVICE_STOPPED)
+}
+
+fn service_state() -> Result<(SERVICE_START_TYPE, SERVICE_STATUS_CURRENT_STATE)> {
+    unsafe {
+        let manager = Owned::new(OpenSCManagerW(None, None, SC_MANAGER_CONNECT)?);
+        let service = Owned::new(OpenServiceW(*manager, &HSTRING::from(SERVICE), SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS)?);
+        let mut status = SERVICE_STATUS::default();
+        QueryServiceStatus(*service, &mut status)?;
+        // La struttura è seguita dai suoi testi.
+        let mut buffer = [0u64; 1024];
+        let mut size = 0;
+        QueryServiceConfigW(*service, Some(buffer.as_mut_ptr().cast()), size_of_val(&buffer) as u32, &mut size)?;
+        Ok(((*buffer.as_ptr().cast::<QUERY_SERVICE_CONFIGW>()).dwStartType, status.dwCurrentState))
+    }
 }

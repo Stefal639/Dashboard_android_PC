@@ -38,6 +38,8 @@ pub struct Blocker {
     /// Microfoni visti durante il blocco; `true` se silenziati da noi.
     blocked_microphones: BTreeMap<String, bool>,
     cameras: Option<CameraMonitor>,
+    /// Ultimo tentativo di avviare `cameras`.
+    started: Instant,
     /// Videocamere che si possono spegnere, e quando lo si è controllato.
     switchable: (Vec<String>, Instant),
     /// Se l'autorizzazione a spegnerle è già stata chiesta da quando il programma è aperto.
@@ -51,7 +53,7 @@ impl Blocker {
         let cameras = CameraMonitor::start()
             .inspect_err(|e| log!("controllo della videocamera non disponibile: {e}"))
             .ok();
-        Self { settings, blocked_microphones: BTreeMap::new(), cameras, switchable: (camera_switch::covered(), Instant::now()), asked: false, reported: Default::default() }
+        Self { settings, blocked_microphones: BTreeMap::new(), cameras, started: Instant::now(), switchable: (camera_switch::covered(), Instant::now()), asked: false, reported: Default::default() }
     }
 
     /// Un dispositivo compare se un'app lo usa. Resta finché è bloccato: molte
@@ -67,10 +69,16 @@ impl Blocker {
         if self.switchable.1.elapsed() > SWITCHABLE_CHECK {
             self.switchable = (camera_switch::covered(), Instant::now());
         }
-        let users = self.camera_users();
+        let switched_off = self.switched_off();
+        if self.cameras.is_none() && !switched_off && self.started.elapsed() > SWITCHABLE_CHECK {
+            self.started = Instant::now();
+            self.cameras = CameraMonitor::start().ok();
+        }
+        // Il registro di Windows può restare indietro: una videocamera spenta non la usa nessuno.
+        let users = if switched_off && nothing_left_on() { BTreeSet::new() } else { self.camera_users() };
         let in_use = !users.is_empty();
         self.report(1, "videocamera", users);
-        let blocked = self.switched_off() || self.camera_blocked();
+        let blocked = switched_off || self.camera_blocked();
         let camera = (in_use || blocked).then_some(CaptureState { in_use, blocked });
         Capture { microphone, camera }
     }
@@ -137,7 +145,9 @@ impl Blocker {
     }
 
     fn switched_off(&self) -> bool {
-        self.switchable.0.iter().any(|d| camera_switch::is_disabled(d) == Some(true))
+        let devices = &self.switchable.0;
+        devices.iter().any(|d| camera_switch::is_disabled(d) == Some(true))
+            || !devices.is_empty() && camera_switch::service_disabled()
     }
 
     fn camera_blocked(&self) -> bool {
@@ -158,6 +168,7 @@ impl Blocker {
         self.switchable = (camera_switch::covered(), Instant::now());
         if !blocked {
             if self.switched_off() {
+                self.cameras = None; // Il servizio a cui era collegato non c'è più.
                 camera_switch::switch(false)?;
             }
             for key in self.settings.blocked_camera_keys() {
@@ -169,7 +180,12 @@ impl Blocker {
         log!("videocamera da spegnere: collegate {:?}, autorizzate {:?}", camera_switch::cameras(), self.switchable.0);
         let connected = self.switchable.0.iter().any(|d| camera_switch::is_disabled(d).is_some());
         if connected {
+            // Dipende dal servizio che sta per fermarsi: riparte da solo alla riaccensione.
+            self.cameras = None;
             camera_switch::switch(true)?;
+            if nothing_left_on() {
+                return Ok(());
+            }
             return self.camera_stops("Un'altra videocamera è ancora accesa: nelle opzioni di DashboardPC togli e rimetti «Spegni del tutto la videocamera»");
         }
         if !self.asked && !camera_switch::cameras().is_empty() {
@@ -211,6 +227,11 @@ impl Blocker {
             log!("blocco della videocamera: {e:#}");
         }
     }
+}
+
+/// Nessuna videocamera può più mandare immagini alle app.
+fn nothing_left_on() -> bool {
+    camera_switch::service_disabled() || camera_switch::cameras().is_empty()
 }
 
 /// Chi risulta usare il dispositivo secondo il registro. Le versioni recenti di

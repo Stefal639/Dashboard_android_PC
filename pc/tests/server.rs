@@ -56,6 +56,10 @@ impl Desktop for FakeDesktop {
         self.opened.lock().unwrap().push((message.into(), false));
         match message {
             "giusta" => Ok(()),
+            "lenta" => {
+                std::thread::sleep(Duration::from_millis(1500));
+                Err(UnlockError::Other("tardi".into()))
+            }
             "sbagliata" => Err(UnlockError::WrongPassword),
             _ => Err(UnlockError::Other("no".into())),
         }
@@ -425,6 +429,12 @@ async fn relays_unlocking_only_while_locked() {
     assert!(matches!(phone.recv().await, Some(ServerMessage::UnlockFailed { wrong_password: true, .. })));
     phone.send(ClientMessage::Unlock { message: "altro".into() }).await;
     assert_eq!(phone.recv().await, Some(ServerMessage::UnlockFailed { wrong_password: false, message: "no".into() }));
+
+    // Un'operazione lunga non deve fermare il resto, altrimenti il telefono si scollega.
+    phone.send(ClientMessage::Unlock { message: "lenta".into() }).await;
+    phone.send(ClientMessage::Close { id: 999 }).await;
+    assert!(matches!(phone.recv().await, Some(ServerMessage::Error { .. })));
+    assert_eq!(phone.recv().await, Some(ServerMessage::UnlockFailed { wrong_password: false, message: "tardi".into() }));
 }
 
 #[tokio::test(flavor = "multi_thread")]

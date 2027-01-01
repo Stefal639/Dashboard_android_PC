@@ -28,9 +28,9 @@ const POLL: Duration = Duration::from_millis(500);
 /// Un lettore bloccato non deve fermare anche il controllo del volume.
 const ANSWER_LIMIT: Duration = Duration::from_secs(1);
 const COMMAND_LIMIT: Duration = Duration::from_secs(4);
-/// Molti lettori pubblicano la copertina poco dopo il titolo.
 /// Spegnere la videocamera passa da Windows e può richiedere qualche secondo.
 const CAMERA_LIMIT: Duration = Duration::from_secs(15);
+/// Molti lettori pubblicano la copertina poco dopo il titolo.
 const COVER_SETTLES: Duration = Duration::from_secs(4);
 /// Se manca del tutto si insiste più a lungo: alcuni lettori la scaricano da Internet.
 const COVER_ARRIVES: Duration = Duration::from_secs(60);
@@ -49,7 +49,10 @@ type Request = (MediaCommand, mpsc::Sender<std::result::Result<(), String>>);
 
 pub struct Media {
     requests: Mutex<mpsc::Sender<Request>>,
+    /// Microfono e videocamera hanno un thread loro: spegnerla richiede qualche secondo.
+    meeting: Mutex<mpsc::Sender<Request>>,
     state: Arc<Mutex<State>>,
+    capture: Arc<Mutex<Capture>>,
 }
 
 impl Media {
@@ -57,33 +60,47 @@ impl Media {
         let (requests, receiver) = mpsc::channel();
         let state = Arc::new(Mutex::new(State::default()));
         let shared = state.clone();
+        let worker_wake = wake.clone();
         std::thread::Builder::new()
             .name("multimedia".into())
             .spawn(move || {
                 let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
                 let worker = Worker {
                     state: shared,
-                    wake,
+                    wake: worker_wake,
                     sessions: None,
                     track_since: Instant::now(),
                     reported: false,
-                    blocker: Blocker::new(settings),
                 };
                 worker.run(receiver);
             })
             .expect("avvio del thread multimediale");
-        Self { requests: Mutex::new(requests), state }
+        let (meeting, receiver) = mpsc::channel();
+        let capture = Arc::new(Mutex::new(Capture::default()));
+        let shared = capture.clone();
+        std::thread::Builder::new()
+            .name("riunioni".into())
+            .spawn(move || {
+                let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                watch_meeting(Blocker::new(settings), receiver, &shared, &wake);
+            })
+            .expect("avvio del thread delle riunioni");
+        Self { requests: Mutex::new(requests), meeting: Mutex::new(meeting), state, capture }
     }
 
     pub fn state(&self) -> State {
-        self.state.lock().unwrap().clone()
+        let capture = self.capture.lock().unwrap().clone();
+        State { capture, ..self.state.lock().unwrap().clone() }
     }
 
     pub fn execute(&self, command: MediaCommand) -> std::result::Result<(), String> {
         const SLOW: &str = "Il lettore multimediale non risponde";
         let (reply, answer) = mpsc::channel();
-        let limit = if matches!(command, MediaCommand::BlockCamera(_)) { CAMERA_LIMIT } else { COMMAND_LIMIT };
-        self.requests.lock().unwrap().send((command, reply)).map_err(|_| SLOW)?;
+        let (worker, limit) = match command {
+            MediaCommand::BlockMicrophone(_) | MediaCommand::BlockCamera(_) => (&self.meeting, CAMERA_LIMIT),
+            _ => (&self.requests, COMMAND_LIMIT),
+        };
+        worker.lock().unwrap().send((command, reply)).map_err(|_| SLOW)?;
         answer.recv_timeout(limit).map_err(|_| SLOW)?
     }
 }
@@ -95,7 +112,27 @@ struct Worker {
     /// Da quando è in riproduzione il brano attuale.
     track_since: Instant,
     reported: bool,
-    blocker: Blocker,
+}
+
+fn watch_meeting(mut blocker: Blocker, requests: mpsc::Receiver<Request>, shared: &Mutex<Capture>, wake: &Wake) {
+    loop {
+        let new = blocker.state();
+        if *shared.lock().unwrap() != new {
+            *shared.lock().unwrap() = new;
+            wake.wake();
+        }
+        match requests.recv_timeout(POLL) {
+            Ok((command, reply)) => {
+                let _ = reply.send(match command {
+                    MediaCommand::BlockMicrophone(blocked) => blocker.block_microphone(blocked),
+                    MediaCommand::BlockCamera(blocked) => blocker.block_camera(blocked),
+                    _ => Ok(()),
+                });
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+    }
 }
 
 impl Worker {
@@ -116,7 +153,6 @@ impl Worker {
         let old = self.state.lock().unwrap().clone();
         let mut new = State {
             volume: endpoint().and_then(|e| read_volume(&e)).ok(),
-            capture: self.blocker.state(),
             ..Default::default()
         };
         if let Ok(Some(session)) = self.session() {
@@ -190,8 +226,7 @@ impl Worker {
                 e.SetMute(level == 0, std::ptr::null())
             }),
             MediaCommand::Mute(muted) => endpoint().and_then(|e| unsafe { e.SetMute(muted, std::ptr::null()) }),
-            MediaCommand::BlockMicrophone(blocked) => return self.blocker.block_microphone(blocked),
-            MediaCommand::BlockCamera(blocked) => return self.blocker.block_camera(blocked),
+            MediaCommand::BlockMicrophone(_) | MediaCommand::BlockCamera(_) => return Ok(()), // Vedi `watch_meeting`.
             MediaCommand::Previous | MediaCommand::Toggle | MediaCommand::Next => {
                 let session = self.session().ok().flatten().ok_or("Nessun brano in riproduzione")?;
                 let request = match command {

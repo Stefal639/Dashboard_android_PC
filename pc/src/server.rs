@@ -15,7 +15,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::watch;
+use tokio::task::spawn_blocking;
 use tokio::time::{interval, timeout, Instant};
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::StatusCode;
@@ -73,13 +75,13 @@ impl<D: Desktop> Server<D> {
     }
 
     /// `local` indica una connessione dal cavo, l'unica da cui ci si può abbinare.
-    pub async fn handle_connection(&self, stream: impl Stream, local: bool) {
+    pub async fn handle_connection(self: &Arc<Self>, stream: impl Stream, local: bool) {
         if let Err(e) = self.serve(stream, local).await {
             log!("connessione chiusa: {e}");
         }
     }
 
-    async fn serve(&self, stream: impl Stream, local: bool) -> Result<()> {
+    async fn serve(self: &Arc<Self>, stream: impl Stream, local: bool) -> Result<()> {
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_MESSAGE))
             .max_frame_size(Some(MAX_MESSAGE));
@@ -155,7 +157,7 @@ impl<D: Desktop> Server<D> {
         }
     }
 
-    async fn session(&self, ws: &mut Socket<impl Stream>, local: bool) -> Result<()> {
+    async fn session(self: &Arc<Self>, ws: &mut Socket<impl Stream>, local: bool) -> Result<()> {
         send(ws, &ServerMessage::Ready { pc_name: self.pc_name.clone() }).await?;
         let mut updates = self.desktop.snapshot();
         updates.mark_changed();
@@ -167,6 +169,7 @@ impl<D: Desktop> Server<D> {
         let mut sent_icons = HashSet::new();
         let mut ping = interval(PING_EVERY);
         let mut last_heard = Instant::now();
+        let (commands, mut results) = self.start_commands();
 
         loop {
             tokio::select! {
@@ -195,11 +198,12 @@ impl<D: Desktop> Server<D> {
                     let Some(message) = message else { return Ok(()) };
                     last_heard = Instant::now();
                     match message? {
-                        Message::Text(text) => self.handle(ws, serde_json::from_str(&text)?).await?,
+                        Message::Text(text) => commands(serde_json::from_str(&text)?),
                         Message::Close(_) => return Ok(()),
                         _ => {}
                     }
                 }
+                Some(answer) = results.recv() => send(ws, &answer).await?,
                 _ = ping.tick() => {
                     if last_heard.elapsed() > SILENCE_LIMIT {
                         bail!("il telefono non risponde");
@@ -208,6 +212,33 @@ impl<D: Desktop> Server<D> {
                 }
             }
         }
+    }
+
+    /// Dove inviare i comandi e da dove arrivano le risposte. Si eseguono in ordine, ma
+    /// quelli che possono durare secondi non fanno aspettare gli altri.
+    fn start_commands(self: &Arc<Self>) -> (impl Fn(ClientMessage) + use<D>, UnboundedReceiver<ServerMessage>) {
+        let (answers, results) = unbounded_channel();
+        let (queue, queued) = std::sync::mpsc::channel::<ClientMessage>();
+        let (server, sender) = (self.clone(), answers.clone());
+        spawn_blocking(move || {
+            // Finisce quando il telefono si scollega.
+            while let Ok(message) = queued.recv() {
+                if let Some(answer) = server.answer(&message) {
+                    let _ = sender.send(answer);
+                }
+            }
+        });
+        let server = self.clone();
+        let execute = move |message: ClientMessage| match message {
+            ClientMessage::BlockCamera { .. } | ClientMessage::UnlockRequest | ClientMessage::Unlock { .. } => {
+                let (server, answers) = (server.clone(), answers.clone());
+                spawn_blocking(move || server.answer(&message).map(|answer| answers.send(answer)));
+            }
+            other => {
+                let _ = queue.send(other);
+            }
+        };
+        (execute, results)
     }
 
     async fn push(
@@ -266,30 +297,30 @@ impl<D: Desktop> Server<D> {
         Ok(())
     }
 
-    async fn handle(&self, ws: &mut Socket<impl Stream>, message: ClientMessage) -> Result<()> {
+    /// Esegue un comando del telefono e restituisce l'eventuale risposta. Può impiegare
+    /// secondi: non va chiamato da dove si tiene viva la connessione.
+    fn answer(&self, message: &ClientMessage) -> Option<ServerMessage> {
         let snapshot = self.desktop.snapshot().borrow().clone();
-        match &message {
+        match message {
             ClientMessage::UnlockRequest => {
-                let ready = || self.desktop.unlock_challenge().filter(|_| snapshot.locked);
-                let challenge = tokio::task::block_in_place(ready);
-                return send(ws, &ServerMessage::UnlockChallenge { challenge }).await;
+                let challenge = if snapshot.locked { self.desktop.unlock_challenge() } else { None };
+                return Some(ServerMessage::UnlockChallenge { challenge });
             }
             ClientMessage::Unlock { message } => {
                 // Dopo un tentativo riuscito lo dirà lo stato del PC.
-                let failure = match tokio::task::block_in_place(|| self.desktop.unlock(message)) {
-                    Ok(()) => return Ok(()),
+                let (wrong_password, message) = match self.desktop.unlock(message) {
+                    Ok(()) => return None,
                     Err(UnlockError::WrongPassword) => (true, "Password di Windows errata: andrà inserita di nuovo".into()),
                     Err(UnlockError::Other(message)) => (false, message),
                 };
-                let (wrong_password, message) = failure;
-                return send(ws, &ServerMessage::UnlockFailed { wrong_password, message }).await;
+                return Some(ServerMessage::UnlockFailed { wrong_password, message });
             }
             _ => {}
         }
         let result = if snapshot.locked {
             Err("Il PC è bloccato".to_owned())
         } else {
-            tokio::task::block_in_place(|| match &message {
+            match message {
                 ClientMessage::Activate { id } => self.perform(&snapshot, Action::Activate, *id),
                 ClientMessage::Minimize { id } => self.perform(&snapshot, Action::Minimize, *id),
                 ClientMessage::Close { id } => self.perform(&snapshot, Action::Close, *id),
@@ -331,13 +362,11 @@ impl<D: Desktop> Server<D> {
                 | ClientMessage::Pair { .. }
                 | ClientMessage::UnlockRequest
                 | ClientMessage::Unlock { .. } => Ok(()),
-            })
+            }
         };
-        if let Err(message) = result {
-            log!("comando non riuscito: {message}");
-            send(ws, &ServerMessage::Error { message }).await?;
-        }
-        Ok(())
+        let message = result.err()?;
+        log!("comando non riuscito: {message}");
+        Some(ServerMessage::Error { message })
     }
 
     fn perform(&self, snapshot: &Snapshot, action: Action, id: i64) -> Result<(), String> {

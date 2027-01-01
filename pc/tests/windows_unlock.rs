@@ -18,6 +18,8 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED
 use windows::Win32::UI::Shell::*;
 use windows::core::{BOOL, GUID, Interface, PSTR, PWSTR, Result, implement};
 
+mod common;
+
 const USER: &str = "dashprova";
 const PASSWORD: &str = "Prova-è€-2027!";
 
@@ -126,6 +128,22 @@ fn lock_screen_logs_on(provider: &ICredentialProvider, changed: &Receiver<usize>
     }
 }
 
+/// Avviata dalla prova qui sotto senza i privilegi di amministratore.
+#[test]
+#[ignore]
+fn reads_as_ordinary_user() {
+    let reg = |arguments: &[&str]| Command::new("reg").args(arguments).output().unwrap().status.success();
+    let root = r"HKLM\SOFTWARE\DashboardPC\Sblocco";
+    let sid = store::user().unwrap_or_default();
+    let text = format!(
+        "chiave={} segreto={} scrittura={}",
+        store::public_key(&sid).is_some(),
+        reg(&["query", &format!(r"{root}\Segreto")]),
+        reg(&["add", root, "/v", "Utente", "/d", "altro", "/f"]),
+    );
+    common::report("reads_as_ordinary_user", &text);
+}
+
 #[test]
 fn logs_on_with_the_password_from_the_phone() {
     assert!(Command::new("net").args(["user", USER, PASSWORD, "/add"]).status().unwrap().success());
@@ -134,6 +152,12 @@ fn logs_on_with_the_password_from_the_phone() {
     let output = Command::new("powershell").args(["-NoProfile", "-Command", &query]).output().unwrap();
     let sid = String::from_utf8(output.stdout).unwrap().trim().to_owned();
 
+    // La versione 0.8.0 lasciava la chiave illeggibile agli utenti comuni: va riparata.
+    let old = r#"$k = New-Item 'HKLM:\SOFTWARE\DashboardPC' -Force; $a = Get-Acl $k.PSPath; $a.SetAccessRuleProtection($true, $false);
+        $a.AddAccessRule((New-Object Security.AccessControl.RegistryAccessRule 'Administrators','FullControl','ContainerInherit','None','Allow'));
+        Set-Acl $k.PSPath $a"#;
+    assert!(Command::new("powershell").args(["-NoProfile", "-Command", old]).env_remove("PSModulePath").status().unwrap().success());
+
     assert_eq!(unlock::run_as_admin(&[]), None);
     assert_ne!(unlock::run_as_admin(&["--installa-sblocco".into(), "non valido".into()]), Some(0));
     // La seconda volta come chi disattiva e riattiva l'opzione.
@@ -141,6 +165,8 @@ fn logs_on_with_the_password_from_the_phone() {
         assert_eq!(unlock::run_as_admin(&["--installa-sblocco".into(), sid.clone()]), Some(0));
     }
     println!("{}", store::describe(&sid));
+    let text = common::run_as_ordinary_user("reads_as_ordinary_user");
+    assert_eq!(text, "chiave=true segreto=false scrittura=false.");
     println!("antivirus: {:?}", unlock::defender_report());
     assert!(unlock::key().is_none(), "installato per un altro utente");
     assert!(unlock::challenge().is_none(), "nessuna schermata di blocco");

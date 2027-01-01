@@ -17,8 +17,11 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows::core::{Error, GUID, HSTRING, PCWSTR, Result, w};
 
+const PARENT: &str = r"SOFTWARE\DashboardPC";
 const ROOT: &str = r"SOFTWARE\DashboardPC\Sblocco";
 const SECRET: &str = r"SOFTWARE\DashboardPC\Sblocco\Segreto";
+/// Scrivono Windows e gli amministratori; gli altri leggono, perché DashboardPC gira senza privilegi.
+const PUBLIC_ACCESS: PCWSTR = w!("D:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;CI;KR;;;BU)");
 /// Oltre a Windows, solo gli amministratori.
 const SECRET_ACCESS: PCWSTR = w!("D:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)");
 
@@ -131,17 +134,19 @@ fn folder() -> Result<PathBuf> {
     }
 }
 
-fn create_secret_key() -> Result<()> {
+/// Crea una chiave con i permessi indicati. Va fatto per ognuna, dalla più esterna:
+/// quelle intermedie prenderebbero altrimenti i permessi dell'ultima.
+fn create_key(path: &str, access: PCWSTR) -> Result<()> {
     unsafe {
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(SECRET_ACCESS, SDDL_REVISION_1, &mut descriptor, None)?;
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(access, SDDL_REVISION_1, &mut descriptor, None)?;
         let attributes = SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: descriptor.0,
             ..Default::default()
         };
         let mut key = HKEY::default();
-        let (path, attributes) = (HSTRING::from(SECRET), Some(&raw const attributes));
+        let (path, attributes) = (HSTRING::from(path), Some(&raw const attributes));
         let result = RegCreateKeyExW(
             HKEY_LOCAL_MACHINE, &path, None, None, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, attributes, &mut key, None,
         );
@@ -166,7 +171,9 @@ pub fn install(dll: &[u8], sid: &str) -> Result<()> {
     std::fs::create_dir_all(folder()?)?;
     std::fs::write(&path, dll)?;
 
-    create_secret_key()?;
+    create_key(PARENT, PUBLIC_ACCESS)?;
+    create_key(ROOT, PUBLIC_ACCESS)?;
+    create_key(SECRET, SECRET_ACCESS)?;
     write(SECRET, "Chiave", REG_BINARY, &private[..])?;
     write(ROOT, "Chiave", REG_BINARY, &public)?;
     write_text(ROOT, "Utente", sid)?;
@@ -180,7 +187,7 @@ pub fn install(dll: &[u8], sid: &str) -> Result<()> {
 
 /// Toglie tutto. Un file ancora in uso resta, ma nessuno lo carica più.
 pub fn remove() -> Result<()> {
-    for key in [provider_key(), class_key(), ROOT.into()] {
+    for key in [provider_key(), class_key(), PARENT.into()] {
         let result = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, &HSTRING::from(key)) };
         if result != WIN32_ERROR(2) {
             result.ok()?;

@@ -66,6 +66,7 @@ private const val NOTE =
     "M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0M19 16a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0"
 
 private const val BAR_CLOSES_MS = 10_000L
+private const val SWITCH_LIMIT_MS = 5_000L
 private const val SLIDER_CLOSES_MS = 4_000L
 
 /** Distanza minima tra due invii del volume mentre il dito si muove. */
@@ -164,12 +165,22 @@ private fun CaptureButton(
     onClick: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
+    // Spegnere la videocamera richiede qualche secondo: intanto si vede che il tocco è arrivato.
+    var waiting by remember(description) { mutableStateOf(false) }
+    LaunchedEffect(waiting) {
+        if (waiting) {
+            delay(SWITCH_LIMIT_MS)
+            waiting = false
+        }
+    }
     Box(
         modifier
             .height(44.dp)
+            .alpha(if (waiting) 0.45f else 1f)
             .pill(color)
-            .clickable {
+            .clickable(enabled = !waiting) {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                waiting = true
                 onClick()
             }
             .semantics { contentDescription = description },
