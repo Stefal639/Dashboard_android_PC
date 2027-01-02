@@ -4,20 +4,22 @@
 
 use super::identity::process_name;
 use crate::log;
+use std::collections::BTreeSet;
 use std::time::Duration;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, NTSTATUS, UNICODE_STRING, WPARAM};
-use windows::Win32::Media::KernelStreaming::KSCATEGORY_VIDEO;
+use windows::Win32::Media::KernelStreaming::{KSCATEGORY_VIDEO, KSCATEGORY_VIDEO_CAMERA};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DBT_DEVICEARRIVAL, DBT_DEVTYP_DEVICEINTERFACE, DEV_BROADCAST_DEVICEINTERFACE_W, EnumWindows, GetClassNameW, SMTO_ABORTIFHUNG,
-    SendMessageTimeoutW, WM_DEVICECHANGE,
+    DBT_DEVICEARRIVAL, DBT_DEVTYP_DEVICEINTERFACE, DEV_BROADCAST_DEVICEINTERFACE_W, EnumWindows, FindWindowExW, GetClassNameW,
+    GetWindowThreadProcessId, HWND_MESSAGE, IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_DEVICECHANGE,
 };
 use windows::core::{BOOL, Owned, Result};
 
-const LISTENER: &str = "SystemMessageWindowClass";
+/// Solo per non restare in un ciclo se le finestre cambiano mentre le si elenca.
+const MAX_WINDOWS: usize = 20_000;
 const CAPTURE: &str = "--utility-sub-type=video_capture.mojom.VideoCaptureService";
 /// `ProcessCommandLineInformation`.
 const COMMAND_LINE: u32 = 60;
@@ -62,34 +64,64 @@ pub fn return_camera() {
 
 /// Avvisa i browser che una videocamera è stata collegata, come farebbe Windows. Conservano
 /// l'elenco delle videocamere e, se l'hanno letto mentre gliela si toglieva, è rimasto vuoto.
-/// Restituisce quanti hanno ricevuto l'avviso.
+/// Restituisce quanti programmi hanno ricevuto l'avviso.
 pub fn announce_camera() -> usize {
-    let event = DEV_BROADCAST_DEVICEINTERFACE_W {
-        dbcc_size: size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32,
-        dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE.0,
-        dbcc_classguid: KSCATEGORY_VIDEO,
-        ..Default::default()
-    };
-    let (kind, data) = (WPARAM(DBT_DEVICEARRIVAL as usize), LPARAM(&raw const event as isize));
-    listeners()
-        .into_iter()
-        .filter(|&window| unsafe { SendMessageTimeoutW(window, WM_DEVICECHANGE, kind, data, SMTO_ABORTIFHUNG, 1000, None) }.0 != 0)
-        .count()
+    let mut reached = BTreeSet::new();
+    for category in [KSCATEGORY_VIDEO, KSCATEGORY_VIDEO_CAMERA] {
+        let event = DEV_BROADCAST_DEVICEINTERFACE_W {
+            dbcc_size: size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32,
+            dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE.0,
+            dbcc_classguid: category,
+            ..Default::default()
+        };
+        let (kind, data) = (WPARAM(DBT_DEVICEARRIVAL as usize), LPARAM(&raw const event as isize));
+        for (window, pid, _) in listeners() {
+            let result = unsafe { SendMessageTimeoutW(window, WM_DEVICECHANGE, kind, data, SMTO_ABORTIFHUNG, 1000, None) };
+            if result.0 != 0 {
+                reached.insert(pid);
+            }
+        }
+    }
+    reached.len()
 }
 
-/// Le finestre nascoste con cui i browser ascoltano i dispositivi.
-fn listeners() -> Vec<HWND> {
+/// Le finestre nascoste dei programmi basati su Chromium, con processo e nome della classe.
+/// Una ascolta i dispositivi, ma il suo nome cambia tra le versioni; le altre ignorano l'avviso.
+pub fn listeners() -> Vec<(HWND, u32, String)> {
     unsafe extern "system" fn add(window: HWND, list: LPARAM) -> BOOL {
-        let mut class = [0u16; 64];
-        let length = unsafe { GetClassNameW(window, &mut class) } as usize;
-        if String::from_utf16_lossy(&class[..length]) == LISTENER {
-            unsafe { &mut *(list.0 as *mut Vec<HWND>) }.push(window);
-        }
+        unsafe { &mut *(list.0 as *mut Vec<HWND>) }.push(window);
         true.into()
     }
-    let mut list: Vec<HWND> = Vec::new();
-    let _ = unsafe { EnumWindows(Some(add), LPARAM(&raw mut list as isize)) };
-    list
+    let mut windows: Vec<HWND> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(add), LPARAM(&raw mut windows as isize));
+        // Quelle che ricevono solo messaggi non compaiono tra le altre.
+        let mut previous = None;
+        while let Ok(window) = FindWindowExW(Some(HWND_MESSAGE), previous, None, None) {
+            if windows.len() > MAX_WINDOWS {
+                break;
+            }
+            windows.push(window);
+            previous = Some(window);
+        }
+    }
+    let described: Vec<(HWND, u32, String)> = windows
+        .into_iter()
+        .map(|window| {
+            let (mut pid, mut class) = (0, [0u16; 128]);
+            let length = unsafe {
+                GetWindowThreadProcessId(window, Some(&mut pid));
+                GetClassNameW(window, &mut class)
+            };
+            (window, pid, String::from_utf16_lossy(&class[..length as usize]))
+        })
+        .collect();
+    let chromium: BTreeSet<u32> =
+        described.iter().filter(|(_, _, class)| class.starts_with("Chrome_WidgetWin_")).map(|w| w.1).collect();
+    described
+        .into_iter()
+        .filter(|(window, pid, _)| chromium.contains(pid) && !unsafe { IsWindowVisible(*window) }.as_bool())
+        .collect()
 }
 
 fn is_capture(pid: u32) -> bool {
