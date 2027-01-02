@@ -184,7 +184,7 @@ try {
   google.close();
   const log = () => readFileSync(join(appData, "DashboardPC", "log.txt"), "utf8");
   assert(!log().includes("segreto"), "l'indirizzo non deve finire nel log");
-  console.log("microfono e videocamera:", log().match(/.*(microfono|videocamera).*/g) ?? "nessun avviso");
+  console.log("microfono:", log().match(/.*microfono.*/g) ?? "nessun avviso");
 
   // --- Opzioni ---
   const autostart = () => {

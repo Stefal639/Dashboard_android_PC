@@ -1,4 +1,4 @@
-//! Brano in riproduzione, volume generale e blocco di microfono e videocamera.
+//! Brano in riproduzione, volume generale e blocco del microfono.
 //!
 //! Il brano arriva dai controlli multimediali di sistema, gli stessi dei tasti
 //! play/pausa della tastiera: funziona con Spotify, browser, VLC e così via.
@@ -8,7 +8,6 @@ use super::capture::Blocker;
 use crate::desktop::MediaCommand;
 use crate::log;
 use crate::protocol::{Capture, MediaInfo, VolumeInfo};
-use crate::settings::Settings;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use windows::Media::Control::{
@@ -28,8 +27,6 @@ const POLL: Duration = Duration::from_millis(500);
 /// Un lettore bloccato non deve fermare anche il controllo del volume.
 const ANSWER_LIMIT: Duration = Duration::from_secs(1);
 const COMMAND_LIMIT: Duration = Duration::from_secs(4);
-/// Spegnere la videocamera passa da Windows e può richiedere qualche secondo.
-const CAMERA_LIMIT: Duration = Duration::from_secs(15);
 /// Molti lettori pubblicano la copertina poco dopo il titolo.
 const COVER_SETTLES: Duration = Duration::from_secs(4);
 /// Se manca del tutto si insiste più a lungo: alcuni lettori la scaricano da Internet.
@@ -49,14 +46,14 @@ type Request = (MediaCommand, mpsc::Sender<std::result::Result<(), String>>);
 
 pub struct Media {
     requests: Mutex<mpsc::Sender<Request>>,
-    /// Microfono e videocamera hanno un thread loro: spegnerla richiede qualche secondo.
+    /// Il microfono ha un thread suo: un lettore bloccato non deve ritardarlo.
     meeting: Mutex<mpsc::Sender<Request>>,
     state: Arc<Mutex<State>>,
     capture: Arc<Mutex<Capture>>,
 }
 
 impl Media {
-    pub fn start(settings: Arc<Settings>, wake: Arc<Wake>) -> Self {
+    pub fn start(wake: Arc<Wake>) -> Self {
         let (requests, receiver) = mpsc::channel();
         let state = Arc::new(Mutex::new(State::default()));
         let shared = state.clone();
@@ -82,7 +79,7 @@ impl Media {
             .name("riunioni".into())
             .spawn(move || {
                 let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-                watch_meeting(Blocker::new(settings), receiver, &shared, &wake);
+                watch_meeting(Blocker::default(), receiver, &shared, &wake);
             })
             .expect("avvio del thread delle riunioni");
         Self { requests: Mutex::new(requests), meeting: Mutex::new(meeting), state, capture }
@@ -96,12 +93,12 @@ impl Media {
     pub fn execute(&self, command: MediaCommand) -> std::result::Result<(), String> {
         const SLOW: &str = "Il lettore multimediale non risponde";
         let (reply, answer) = mpsc::channel();
-        let (worker, limit) = match command {
-            MediaCommand::BlockMicrophone(_) | MediaCommand::BlockCamera(_) => (&self.meeting, CAMERA_LIMIT),
-            _ => (&self.requests, COMMAND_LIMIT),
+        let worker = match command {
+            MediaCommand::BlockMicrophone(_) => &self.meeting,
+            _ => &self.requests,
         };
         worker.lock().unwrap().send((command, reply)).map_err(|_| SLOW)?;
-        answer.recv_timeout(limit).map_err(|_| SLOW)?
+        answer.recv_timeout(COMMAND_LIMIT).map_err(|_| SLOW)?
     }
 }
 
@@ -125,7 +122,6 @@ fn watch_meeting(mut blocker: Blocker, requests: mpsc::Receiver<Request>, shared
             Ok((command, reply)) => {
                 let _ = reply.send(match command {
                     MediaCommand::BlockMicrophone(blocked) => blocker.block_microphone(blocked),
-                    MediaCommand::BlockCamera(blocked) => blocker.block_camera(blocked),
                     _ => Ok(()),
                 });
             }
@@ -226,7 +222,7 @@ impl Worker {
                 e.SetMute(level == 0, std::ptr::null())
             }),
             MediaCommand::Mute(muted) => endpoint().and_then(|e| unsafe { e.SetMute(muted, std::ptr::null()) }),
-            MediaCommand::BlockMicrophone(_) | MediaCommand::BlockCamera(_) => return Ok(()), // Vedi `watch_meeting`.
+            MediaCommand::BlockMicrophone(_) => return Ok(()), // Vedi `watch_meeting`.
             MediaCommand::Previous | MediaCommand::Toggle | MediaCommand::Next => {
                 let session = self.session().ok().flatten().ok_or("Nessun brano in riproduzione")?;
                 let request = match command {

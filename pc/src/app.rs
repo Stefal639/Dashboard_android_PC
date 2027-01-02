@@ -8,7 +8,7 @@ use dashboard_pc::pairing::Pairing;
 use dashboard_pc::panel::{self, Command, INVENTOR_EXE, Profile};
 use dashboard_pc::server::Server;
 use dashboard_pc::settings::{Favorite, Settings};
-use dashboard_pc::win::{Program, WindowsDesktop, autostart, camera_switch, http, unlock};
+use dashboard_pc::win::{Program, WindowsDesktop, autostart, camera_cleanup, http, unlock};
 use dashboard_pc::win::start_menu::{self, StartApp};
 use dashboard_pc::{PORT, log, wifi};
 use serde::Serialize;
@@ -62,7 +62,7 @@ pub fn run() -> Result<()> {
             inventor_commands,
             set_autostart,
             set_wifi,
-            set_camera_switch,
+            clean_camera,
             set_unlock,
             show_log,
             get_calendars,
@@ -96,8 +96,6 @@ fn setup(app: &AppHandle) -> Result<()> {
         if let Some(report) = unlock::defender_report() {
             log!("antivirus di Windows: {report}");
         }
-        let (connected, authorized) = (camera_switch::cameras(), camera_switch::covered());
-        log!("videocamere: collegate {connected:?}, da spegnere {}", camera_switch::describe(&authorized));
     });
 
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
@@ -107,6 +105,8 @@ fn setup(app: &AppHandle) -> Result<()> {
         .with_context(|| format!("la porta {PORT} è occupata da un altro programma"))?;
 
     let settings = Arc::new(Settings::load(dir.join("config.json"))?);
+    let restored = settings.clone();
+    std::thread::spawn(move || camera_cleanup::restore(&restored));
     let first_run = settings.favorites().is_empty();
     let calendars = Arc::new(Calendars::new(settings.clone(), http::get));
     let server = Arc::new(Server {
@@ -239,8 +239,8 @@ struct StateView {
     favorites: Vec<Favorite>,
     autostart: bool,
     wifi: bool,
-    /// Se la videocamera si può spegnere del tutto.
-    camera_switch: bool,
+    /// Se restano da togliere le attività con cui si spegneva la videocamera.
+    camera_cleanup: bool,
     /// Se il PC si può sbloccare con l'impronta del telefono.
     unlock: bool,
     /// Indirizzo del PC nella rete, quando il Wi-Fi è attivo.
@@ -256,7 +256,7 @@ fn get_state(backend: State<Backend>) -> StateView {
         code: backend.server.pairing.current_code(),
         favorites: backend.server.settings.favorites(),
         autostart: autostart::is_enabled(),
-        camera_switch: !camera_switch::covered().is_empty(),
+        camera_cleanup: camera_cleanup::needed(),
         unlock: unlock::key().is_some(),
         wifi: *backend.server.settings.wifi().borrow(),
         wifi_address: backend.server.wifi.borrow().as_ref().and_then(|w| w.hosts.first().cloned()),
@@ -319,8 +319,8 @@ fn set_wifi(backend: State<Backend>, enabled: bool) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
-fn set_camera_switch(enabled: bool) -> Result<(), String> {
-    camera_switch::request(enabled)
+fn clean_camera() -> Result<(), String> {
+    camera_cleanup::request_removal()
 }
 
 #[tauri::command(async)]

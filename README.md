@@ -68,10 +68,8 @@ successivo. Toccando l'altoparlante compare il cursore del volume generale.
 **Viste di Inventor:** con un modello aperto, la colonna a destra orienta la vista (isometrica,
 frontale, dall'alto, destra), guarda la faccia selezionata o inquadra tutto.
 
-**Riunioni:** mentre un'app usa il microfono o la videocamera compaiono in alto a sinistra i pulsanti
-per bloccarli. Verde: in uso. Rosso: bloccato. Perché la videocamera si spenga anche durante una
-chiamata attiva *Spegni del tutto la videocamera* nella scheda *Opzioni*: Windows chiede una volta il permesso
-di amministratore. Se non l'hai fatto, il primo tocco sul pulsante lo chiede sul PC. Senza, le app che la stanno già usando la mantengono (pulsante arancione). Il blocco vale per tutti i programmi finché non lo togli.
+**Riunioni:** mentre un'app usa il microfono compare in alto a sinistra il pulsante per bloccarlo. Verde: in
+uso. Rosso: bloccato. Il blocco vale per tutti i programmi finché non lo togli.
 
 **Bloccare il PC:** scorri da sinistra a destra e premi il lucchetto.
 

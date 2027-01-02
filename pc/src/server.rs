@@ -214,12 +214,11 @@ impl<D: Desktop> Server<D> {
         }
     }
 
-    /// Dove inviare i comandi e da dove arrivano le risposte. Videocamera, sblocco e schede possono
-    /// durare secondi: hanno code proprie, così non fanno aspettare gli altri ma due tocchi
-    /// di seguito, come spegni e riaccendi, restano sempre in ordine.
+    /// Dove inviare i comandi e da dove arrivano le risposte. Sblocco e schede possono durare
+    /// secondi: hanno code proprie, così non fanno aspettare gli altri ma restano in ordine.
     fn start_commands(self: &Arc<Self>) -> (impl Fn(ClientMessage) + use<D>, UnboundedReceiver<ServerMessage>) {
         let (answers, results) = unbounded_channel();
-        let [camera, unlock, tabs, others] = std::array::from_fn(|_| {
+        let [unlock, tabs, others] = std::array::from_fn(|_| {
             let (queue, queued) = std::sync::mpsc::channel::<ClientMessage>();
             let (server, answers) = (self.clone(), answers.clone());
             spawn_blocking(move || {
@@ -234,7 +233,6 @@ impl<D: Desktop> Server<D> {
         });
         let execute = move |message: ClientMessage| {
             let queue = match message {
-                ClientMessage::BlockCamera { .. } => &camera,
                 ClientMessage::UnlockRequest | ClientMessage::Unlock { .. } => &unlock,
                 ClientMessage::Tabs { .. } | ClientMessage::SelectTab { .. } => &tabs,
                 _ => &others,
@@ -365,12 +363,7 @@ impl<D: Desktop> Server<D> {
                 ClientMessage::BlockMicrophone { blocked } if snapshot.capture.microphone.is_some() => {
                     self.desktop.media(MediaCommand::BlockMicrophone(*blocked))
                 }
-                ClientMessage::BlockCamera { blocked } if snapshot.capture.camera.is_some() => {
-                    self.desktop.media(MediaCommand::BlockCamera(*blocked))
-                }
-                ClientMessage::BlockMicrophone { .. } | ClientMessage::BlockCamera { .. } => {
-                    Err("La riunione è già terminata".into())
-                }
+                ClientMessage::BlockMicrophone { .. } => Err("La riunione è già terminata".into()),
                 ClientMessage::SelectTab { id } => {
                     let window = self.desktop.tab_window(id);
                     if snapshot.windows.iter().any(|w| Some(w.id) == window && w.browser.is_some()) {

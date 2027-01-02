@@ -22,7 +22,7 @@ struct Data {
     wifi: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     identity: Option<Identity>,
-    /// Chiavi del registro con cui abbiamo bloccato la videocamera.
+    /// Chiavi del registro con cui una versione precedente ha bloccato la videocamera.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     blocked_camera_keys: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -136,8 +136,8 @@ impl Settings {
         self.data.lock().unwrap().blocked_camera_keys.clone()
     }
 
-    pub fn set_blocked_camera_keys(&self, keys: Vec<String>) -> Result<()> {
-        self.update(|data| data.blocked_camera_keys = keys)
+    pub fn forget_blocked_camera(&self) -> Result<()> {
+        self.update(|data| data.blocked_camera_keys.clear())
     }
 
     pub fn calendars(&self) -> Vec<CalendarSource> {

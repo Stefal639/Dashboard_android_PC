@@ -150,7 +150,7 @@ class DashboardScreenTest {
         show(
             playing.copy(
                 panel = PanelInfo("Inventor – Schizzo", null, buttons, views),
-                capture = Capture(CaptureState(inUse = true, blocked = true), CaptureState(inUse = true, blocked = false)),
+                capture = Capture(CaptureState(inUse = true, blocked = true)),
             ),
         )
         screenshot("inventor")
@@ -241,10 +241,9 @@ class DashboardScreenTest {
         compose.onNodeWithContentDescription("Blocca microfono").assertDoesNotExist()
         state = playing.copy(capture = Capture(microphone = CaptureState(inUse = true, blocked = false)))
         compose.onNodeWithContentDescription("Blocca microfono").performClick()
-        compose.onNodeWithContentDescription("Blocca videocamera").assertDoesNotExist()
-        state = ready.copy(capture = Capture(camera = CaptureState(inUse = false, blocked = true)))
-        compose.onNodeWithContentDescription("Sblocca videocamera").performClick()
-        assertEquals(listOf(ClientMessage.BlockMicrophone(true), ClientMessage.BlockCamera(false)), sent)
+        state = ready.copy(capture = Capture(microphone = CaptureState(inUse = false, blocked = true)))
+        compose.onNodeWithContentDescription("Sblocca microfono").performClick()
+        assertEquals(listOf(ClientMessage.BlockMicrophone(true), ClientMessage.BlockMicrophone(false)), sent)
     }
 
     @Test

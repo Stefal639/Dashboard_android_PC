@@ -50,9 +50,6 @@ pub enum ClientMessage {
     BlockMicrophone {
         blocked: bool,
     },
-    BlockCamera {
-        blocked: bool,
-    },
     /// Riduce a icona tutte le finestre, o le riporta, come Win+D.
     ShowDesktop,
     /// Chiede le schede aperte in un browser ([`WindowInfo::browser`]).
@@ -98,7 +95,7 @@ pub enum ServerMessage {
     Cover { image: Option<String> },
     /// `None` se il PC non ha un dispositivo audio.
     Volume { volume: Option<VolumeInfo> },
-    /// Microfono e videocamera, se qualche app li sta usando.
+    /// Microfono, se qualche app lo sta usando.
     Capture { capture: Capture },
     /// Impegni dei prossimi giorni. Il telefono non è in rete, quindi prende da qui
     /// anche l'ora esatta (millisecondi dal 1970) e il fuso.
@@ -203,7 +200,6 @@ pub struct VolumeInfo {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct Capture {
     pub microphone: Option<CaptureState>,
-    pub camera: Option<CaptureState>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]

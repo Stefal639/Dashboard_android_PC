@@ -62,10 +62,6 @@ sealed interface ClientMessage {
     @SerialName("block_microphone")
     data class BlockMicrophone(val blocked: Boolean) : ClientMessage
 
-    @Serializable
-    @SerialName("block_camera")
-    data class BlockCamera(val blocked: Boolean) : ClientMessage
-
     /** Riduce a icona tutte le finestre, o le riporta, come Win+D. */
     @Serializable
     @SerialName("show_desktop")
@@ -164,7 +160,7 @@ sealed interface ServerMessage {
     @SerialName("volume")
     data class Volume(val volume: VolumeInfo? = null) : ServerMessage
 
-    /** Microfono e videocamera, se sul PC qualche app li sta usando. */
+    /** Microfono, se sul PC qualche app lo sta usando. */
     @Serializable
     @SerialName("capture")
     data class CaptureChanged(val capture: Capture) : ServerMessage
@@ -300,7 +296,7 @@ data class MediaInfo(
 data class VolumeInfo(val level: Int, val muted: Boolean)
 
 @Serializable
-data class Capture(val microphone: CaptureState? = null, val camera: CaptureState? = null)
+data class Capture(val microphone: CaptureState? = null)
 
 @Serializable
 data class CaptureState(

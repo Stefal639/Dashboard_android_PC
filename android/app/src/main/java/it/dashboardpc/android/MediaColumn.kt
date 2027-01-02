@@ -59,8 +59,6 @@ private const val SPEAKER = "M4 9.5v5h4l5 4v-13l-5 4zM16.5 9a4 4 0 0 1 0 6M19 6.
 private const val SPEAKER_MUTED = "M4 9.5v5h4l5 4v-13l-5 4zM16.5 9.5l5 5M21.5 9.5l-5 5"
 private const val MICROPHONE = "M12 4a3 3 0 0 1 3 3v4a3 3 0 0 1-6 0V7a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v3M9 20h6"
 private const val MICROPHONE_OFF = "$MICROPHONE M4 4l16 16"
-private const val CAMERA = "M3 7h12v10H3zM15 11l6-3v8l-6-3"
-private const val CAMERA_OFF = "$CAMERA M4 4l16 16"
 private const val DESKTOP = "M3 5h18v11H3zM9 20h6M12 16v4M9.5 9.5l2.5 2.5 2.5-2.5"
 private const val NOTE =
     "M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0M19 16a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0"
@@ -76,7 +74,6 @@ private const val VOLUME_EVERY_MS = 50L
 private const val VOLUME_SETTLES_MS = 1_200L
 
 private val Live = Color(0xFF1F6B45)
-private val Warning = Color(0xFFB36B00)
 private val Gap = Arrangement.spacedBy(8.dp)
 
 /** Desktop, riunione in corso, brano in riproduzione e volume, sempre a portata di pollice. */
@@ -145,15 +142,6 @@ private fun CaptureButtons(
             modifier,
         ) { send(ClientMessage.BlockMicrophone(!it.blocked)) }
     }
-    capture.camera?.let {
-        CaptureButton(
-            if (it.blocked) CAMERA_OFF else CAMERA,
-            if (it.blocked) "Sblocca videocamera" else "Blocca videocamera",
-            // Bloccata ma ancora accesa: non deve sembrare al sicuro.
-            if (it.blocked && it.inUse) Warning else if (it.blocked) Danger else if (it.inUse) Live else Tile,
-            modifier,
-        ) { send(ClientMessage.BlockCamera(!it.blocked)) }
-    }
 }
 
 @Composable
@@ -165,7 +153,7 @@ private fun CaptureButton(
     onClick: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
-    // Spegnere la videocamera richiede qualche secondo: intanto si vede che il tocco è arrivato.
+    // La conferma dal PC può tardare: intanto si vede che il tocco è arrivato.
     var waiting by remember(description) { mutableStateOf(false) }
     LaunchedEffect(waiting) {
         if (waiting) {

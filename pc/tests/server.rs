@@ -401,32 +401,27 @@ async fn sends_track_and_cover_only_when_they_change() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn camera_can_be_blocked_only_while_offered() {
+async fn microphone_can_be_blocked_only_while_offered() {
     let f = start("capture").await;
     let token = f.server.settings.add_device("Tel").unwrap();
     let mut phone = Phone::connect(&f, Some(token)).await;
     phone.skip_initial_state().await;
-    phone.send(ClientMessage::BlockCamera { blocked: true }).await;
+    phone.send(ClientMessage::BlockMicrophone { blocked: true }).await;
     assert!(matches!(phone.recv().await, Some(ServerMessage::Error { .. })));
 
-    let capture = Capture { microphone: None, camera: Some(CaptureState { in_use: true, blocked: false }) };
+    let capture = Capture { microphone: Some(CaptureState { in_use: true, blocked: false }) };
     f.server.desktop.state.send_modify(|s| *s = Arc::new(Snapshot { capture: capture.clone(), ..(**s).clone() }));
     assert_eq!(phone.recv().await, Some(ServerMessage::Capture { capture }));
     // Tocchi ravvicinati: l'ultimo deve avere l'ultima parola.
     let taps = [true, false, true, false];
     for blocked in taps {
-        phone.send(ClientMessage::BlockCamera { blocked }).await;
+        phone.send(ClientMessage::BlockMicrophone { blocked }).await;
     }
     phone.send(ClientMessage::ShowDesktop).await;
     phone.send(ClientMessage::Lock).await;
-    phone.send(ClientMessage::BlockMicrophone { blocked: true }).await;
+    phone.send(ClientMessage::Close { id: 999 }).await; // La risposta segna che i precedenti sono arrivati.
     assert!(matches!(phone.recv().await, Some(ServerMessage::Error { .. })));
-    // La videocamera ha una coda sua: la risposta agli altri comandi può arrivare prima.
-    let start = std::time::Instant::now();
-    while f.server.desktop.media.lock().unwrap().len() < taps.len() && start.elapsed() < Duration::from_secs(5) {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(*f.server.desktop.media.lock().unwrap(), taps.map(MediaCommand::BlockCamera));
+    assert_eq!(*f.server.desktop.media.lock().unwrap(), taps.map(MediaCommand::BlockMicrophone));
     assert_eq!(*f.server.desktop.opened.lock().unwrap(), [("desktop".to_owned(), false), ("lock".to_owned(), false)]);
 }
 

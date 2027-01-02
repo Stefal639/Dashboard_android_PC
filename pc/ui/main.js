@@ -24,9 +24,9 @@ for (const tab of TABS) {
 }
 
 /** Opzioni che chiedono il consenso dell'amministratore. */
-const ADMIN = ["camera_switch", "unlock"];
+const ADMIN = ["unlock"];
 let switching = false;
-for (const option of ["autostart", "wifi", "camera_switch", "unlock"]) {
+for (const option of ["autostart", "wifi", "unlock"]) {
   $(option).addEventListener("change", async () => {
     // Mentre Windows chiede il consenso la casella non deve tornare indietro.
     if (ADMIN.includes(option)) switching = true;
@@ -43,6 +43,13 @@ for (const option of ["autostart", "wifi", "camera_switch", "unlock"]) {
   });
 }
 
+$("clean-camera").addEventListener("click", async () => {
+  $("clean-camera").disabled = true;
+  await invoke("clean_camera").then(() => showError(null), showError);
+  $("clean-camera").disabled = false;
+  refresh().catch(showError);
+});
+
 $("show-log").addEventListener("click", () => invoke("show_log").then(() => showError(null), showError));
 
 confirmTwice($("forget"), "Conferma", () =>
@@ -58,6 +65,7 @@ async function refresh() {
   if (status.textContent !== text) status.textContent = text;
   status.className = code ? "code" : state.connected ? "connected" : "";
   $("autostart").checked = state.autostart;
+  $("camera-cleanup").hidden = !state.camera_cleanup;
   $("wifi").checked = state.wifi;
   if (!switching) for (const option of ADMIN) $(option).checked = state[option];
   $("wifi-address").textContent = state.wifi_address ? `Attivo all'indirizzo ${state.wifi_address}` : "";

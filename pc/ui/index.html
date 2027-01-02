@@ -107,12 +107,6 @@
           <small id="wifi-address"></small></span>
       </label>
       <label class="option">
-        <input type="checkbox" id="camera_switch">
-        <span><b>Spegni del tutto la videocamera</b>
-          <small>Il pulsante della videocamera sul telefono la spegne anche mentre un'app la sta usando.
-            Windows chiede una sola volta il permesso di amministratore. Collega prima la videocamera.</small></span>
-      </label>
-      <label class="option">
         <input type="checkbox" id="unlock">
         <span><b>Sblocca il PC con l'impronta del telefono</b>
           <small>Dopo averlo attivato, scrivi la password di Windows nell'app sul telefono: resta cifrata lì, dietro
@@ -122,6 +116,11 @@
       <div class="option">
         <span><b>Telefoni abbinati</b><small>Per usare di nuovo un telefono dovrai ridigitare il codice.</small></span>
         <button id="forget">Dimentica tutti</button>
+      </div>
+      <div class="option" id="camera-cleanup" hidden>
+        <span><b>Togli i resti del blocco videocamera</b><small>La funzione non c'è più. In Windows restano due attività
+          pianificate che non servono: per cancellarle Windows chiede il permesso di amministratore.</small></span>
+        <button id="clean-camera">Togli</button>
       </div>
       <div class="option">
         <span><b>Qualcosa non va?</b><small>Il registro del programma aiuta a capire il problema: apri la cartella e

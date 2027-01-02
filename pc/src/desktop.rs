@@ -20,7 +20,6 @@ pub enum MediaCommand {
     Volume(u8),
     Mute(bool),
     BlockMicrophone(bool),
-    BlockCamera(bool),
 }
 
 /// Perché il PC non si è sbloccato.

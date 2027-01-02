@@ -1,8 +1,7 @@
 //! Accesso a Windows: elenco finestre, icone e comandi.
 
 pub mod autostart;
-pub mod browser;
-pub mod camera_switch;
+pub mod camera_cleanup;
 mod capture;
 mod dispatch;
 pub mod elevation;
@@ -109,7 +108,7 @@ impl WindowsDesktop {
         let programs = Programs::default();
         let wake = Arc::new(Wake::default());
         let inventor = Arc::new(Inventor::start(settings.clone(), wake.clone()));
-        let media = Arc::new(Media::start(settings.clone(), wake.clone()));
+        let media = Arc::new(Media::start(wake.clone()));
         let links = watcher::Links {
             icons: icons.clone(),
             settings: settings.clone(),
