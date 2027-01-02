@@ -49,7 +49,7 @@ pub fn release_camera() -> usize {
 }
 
 /// I processi con cui i browser usano le videocamere, o ne leggono l'elenco.
-pub fn capture_processes() -> Vec<u32> {
+fn capture_processes() -> Vec<u32> {
     processes().unwrap_or_default().into_iter().filter(|&pid| is_capture(pid)).collect()
 }
 

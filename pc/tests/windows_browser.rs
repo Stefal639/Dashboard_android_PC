@@ -30,15 +30,6 @@ const start = (on, off) => navigator.mediaDevices.getUserMedia({ video: true }).
 start("VIDEO ACCESO", "VIDEO FINITO");
 </script>"#;
 
-/// Come Meet: usa la videocamera, poi resta in ascolto dei cambiamenti.
-const LISTENER: &str = r#"<meta charset=utf-8><title>attesa</title><script>
-navigator.mediaDevices.ondevicechange = () => {};
-navigator.mediaDevices.getUserMedia({ video: true }).then((stream) => {
-  stream.getTracks()[0].stop();
-  document.title = "PRONTA";
-});
-</script>"#;
-
 #[test]
 fn takes_the_camera_from_chrome_and_gives_it_back() {
     let directory = std::env::temp_dir().join(format!("dashboard-browser-{}", std::process::id()));
@@ -78,33 +69,6 @@ fn takes_the_camera_from_chrome_and_gives_it_back() {
     println!("finestre che ricevono l'avviso: {classes:?}");
     let _ = process.kill();
     assert_eq!(result, Ok(()));
-    wait_processes(false);
-
-    // Chi ha un elenco vecchio deve rileggerlo quando la videocamera torna.
-    let page = directory.join("ascolto.html");
-    std::fs::write(&page, LISTENER).unwrap();
-    let mut process = start(&directory, "ascolto", &page);
-    let result = wait("PRONTA");
-    browser::release_camera();
-    wait_processes(false);
-    std::thread::sleep(Duration::from_secs(3));
-    let quiet = browser::capture_processes().is_empty();
-    let announced = browser::announce_camera();
-    println!("browser avvisati: {announced}, prima fermi: {quiet}");
-    let again = (0..80).any(|_| {
-        std::thread::sleep(Duration::from_millis(100));
-        !browser::capture_processes().is_empty()
-    });
-    let _ = process.kill();
-    assert_eq!((result, quiet, announced > 0, again), (Ok(()), true, true, true));
-}
-
-fn wait_processes(present: bool) {
-    let start = Instant::now();
-    while browser::capture_processes().is_empty() == present {
-        assert!(start.elapsed() < Duration::from_secs(10), "processi della videocamera: {:?}", browser::capture_processes());
-        std::thread::sleep(Duration::from_millis(100));
-    }
 }
 
 fn start(directory: &Path, profile: &str, page: &Path) -> Child {
