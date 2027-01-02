@@ -62,14 +62,23 @@ fn takes_the_camera_from_chrome_and_gives_it_back() {
         }
     };
     let result = wait("VIDEO ACCESO").and_then(|()| {
-        let released = browser::release_camera();
-        println!("processi terminati: {released}");
-        wait("VIDEO FINITO")?;
-        // Riaccesa la videocamera, la stessa pagina deve poterla usare di nuovo.
-        wait("VIDEO RIPRESO").map(|()| released)
+        // Più volte: Chrome perde l'elenco delle videocamere solo in alcuni casi.
+        for _ in 0..3 {
+            if browser::release_camera() != 1 {
+                return Err("nessun processo terminato".to_owned());
+            }
+            wait("VIDEO FINITO")?;
+            std::thread::sleep(Duration::from_secs(3));
+            browser::return_camera();
+            wait("VIDEO RIPRESO")?;
+        }
+        Ok(())
     });
+    if result.is_err() {
+        print_window_classes();
+    }
     let _ = process.kill();
-    assert_eq!(result, Ok(1));
+    assert_eq!(result, Ok(()));
     wait_processes(false);
 
     // Chi ha un elenco vecchio deve rileggerlo quando la videocamera torna.

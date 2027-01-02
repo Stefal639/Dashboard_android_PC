@@ -200,14 +200,7 @@ impl Blocker {
                 camera_switch::switch(false)?;
             }
             self.restored = Some(Instant::now());
-            // Chi ne ha letto l'elenco durante il blocco la crede scollegata.
-            browser::release_camera();
-            std::thread::spawn(|| {
-                for delay in [700, 2500] {
-                    std::thread::sleep(Duration::from_millis(delay));
-                    log!("videocamera: avvisati {} browser", browser::announce_camera());
-                }
-            });
+            std::thread::spawn(browser::return_camera);
             log!("videocamera riaccesa: {}", camera_switch::describe(&self.switchable.0));
             return Ok(());
         }

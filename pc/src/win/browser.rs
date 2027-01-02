@@ -4,6 +4,7 @@
 
 use super::identity::process_name;
 use crate::log;
+use std::time::Duration;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, NTSTATUS, UNICODE_STRING, WPARAM};
 use windows::Win32::Media::KernelStreaming::KSCATEGORY_VIDEO;
 use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -50,8 +51,17 @@ pub fn capture_processes() -> Vec<u32> {
     processes().unwrap_or_default().into_iter().filter(|&pid| is_capture(pid)).collect()
 }
 
+/// Fa ritrovare la videocamera ai browser dopo che gliela si è tolta. L'avviso si ripete:
+/// Windows può impiegare un attimo a ridare il permesso.
+pub fn return_camera() {
+    for delay in [300, 2500] {
+        std::thread::sleep(Duration::from_millis(delay));
+        log!("videocamera: avvisati {} browser", announce_camera());
+    }
+}
+
 /// Avvisa i browser che una videocamera è stata collegata, come farebbe Windows. Conservano
-/// l'elenco delle videocamere e, se l'hanno letto durante il blocco, è rimasto vuoto.
+/// l'elenco delle videocamere e, se l'hanno letto mentre gliela si toglieva, è rimasto vuoto.
 /// Restituisce quanti hanno ricevuto l'avviso.
 pub fn announce_camera() -> usize {
     let event = DEV_BROADCAST_DEVICEINTERFACE_W {

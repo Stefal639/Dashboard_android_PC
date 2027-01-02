@@ -69,7 +69,9 @@ internal fun TabsScreen(
         ) {
             windows.forEachIndexed { index, window ->
                 if (windows.size > 1) {
-                    item(key = window.id, span = { GridItemSpan(maxLineSpan) }) { SectionTitle("FINESTRA ${index + 1}") }
+                    item(key = window.id, span = { GridItemSpan(maxLineSpan) }) {
+                        Row { SectionTitle("FINESTRA ${index + 1}") }
+                    }
                 }
                 items(window.tabs, key = { it.id }) { tab ->
                     Box(
