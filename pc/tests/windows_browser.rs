@@ -57,18 +57,20 @@ fn takes_the_camera_from_chrome_and_gives_it_back() {
         for times in 1..=5 {
             browser::hide_camera();
             wait(&format!("VIDEO {times} FINITO"))?;
-            // Finché è bloccata la pagina non deve riuscire a riaprirla, nemmeno per un attimo.
+            // Finché è bloccata la pagina non deve riuscire a riaprirla, nemmeno per un attimo:
+            // il conteggio nel titolo aumenterebbe.
             std::thread::sleep(Duration::from_secs(4));
             wait(&format!("VIDEO {times} FINITO"))?;
             browser::return_camera();
             on(times)?;
+            std::thread::sleep(Duration::from_secs(5));
         }
         // Un blocco subito dopo lo sblocco ha l'ultima parola.
         let returning = std::thread::spawn(browser::return_camera);
         std::thread::sleep(Duration::from_millis(2000));
         browser::hide_camera();
         returning.join().unwrap();
-        std::thread::sleep(Duration::from_secs(3));
+        std::thread::sleep(Duration::from_secs(9));
         let titles: Vec<String> = desktop.snapshot().borrow().windows.iter().map(|w| w.title.clone()).collect();
         if titles.iter().any(|t| t.contains("FINITO")) { Ok(()) } else { Err(format!("dopo il blocco: {titles:?}")) }
     });

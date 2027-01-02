@@ -5,6 +5,7 @@
 use super::identity::process_name;
 use crate::log;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, NTSTATUS, UNICODE_STRING, WPARAM};
@@ -23,6 +24,13 @@ use windows::core::{BOOL, Owned, Result};
 const MAX_WINDOWS: usize = 20_000;
 /// Cresce a ogni blocco o sblocco: l'ultimo ha la precedenza.
 static TURN: AtomicU32 = AtomicU32::new(0);
+/// Chi sta ancora svuotando gli elenchi dopo un blocco.
+static HIDING: Mutex<()> = Mutex::new(());
+/// Quando i browser possono aver letto l'elenco per l'ultima volta.
+static LAST_READING: Mutex<Option<Instant>> = Mutex::new(None);
+/// Dopo alcune letture senza novità Chromium tiene l'elenco per 4 secondi, qualunque avviso
+/// riceva (`kExpireTimeInRelaxedMode`), e continua così fino al riavvio.
+const LIST_IS_KEPT: Duration = Duration::from_millis(4500);
 /// Quanto attendere che tutti i browser abbiano riletto l'elenco.
 const LIST_SETTLES: Duration = Duration::from_millis(900);
 const CAPTURE: &str = "--utility-sub-type=video_capture.mojom.VideoCaptureService";
@@ -34,23 +42,39 @@ windows_core::link!("ntdll.dll" "system" fn NtQueryInformationProcess(process: H
 /// Toglie la videocamera ai browser e fa in modo che non la trovino più, finché non
 /// gliela si ridà: togliergliela e basta non impedisce a una pagina di riaprirla subito.
 pub fn hide_camera() {
-    TURN.fetch_add(1, Ordering::SeqCst);
+    let turn = next_turn();
+    let recent = LAST_READING.lock().unwrap().is_some_and(|t| t.elapsed() < LIST_IS_KEPT);
     empty_list();
+    if recent {
+        // L'annuncio può essere stato ignorato, e nell'elenco c'è ancora la videocamera.
+        std::thread::spawn(move || {
+            let _hiding = HIDING.lock().unwrap();
+            std::thread::sleep(LIST_IS_KEPT);
+            if TURN.load(Ordering::SeqCst) == turn {
+                empty_list();
+            }
+        });
+    }
 }
 
-/// Ridà la videocamera ai browser. Una pagina riprova da sola solo se l'elenco cambia,
-/// quindi prima ci si assicura che la credano scollegata. L'avviso si ripete: Windows
-/// può impiegare un attimo a ridare il permesso. Smette se nel frattempo la si blocca.
+/// Ridà la videocamera ai browser. Gli avvisi si ripetono: Windows può impiegare un attimo
+/// a ridare il permesso, e il browser ignora quelli che seguono da vicino l'ultima lettura
+/// dell'elenco. Smette se nel frattempo la si blocca.
 pub fn return_camera() {
-    let turn = TURN.fetch_add(1, Ordering::SeqCst) + 1;
-    empty_list();
-    for delay in [200, 2500] {
-        std::thread::sleep(Duration::from_millis(delay));
+    let turn = next_turn();
+    drop(HIDING.lock().unwrap());
+    for delay in [Duration::from_millis(200), Duration::from_millis(1800), LIST_IS_KEPT] {
+        std::thread::sleep(delay);
         if TURN.load(Ordering::SeqCst) != turn {
             return;
         }
         log!("videocamera: avvisati {} programmi", announce_camera());
+        *LAST_READING.lock().unwrap() = Some(Instant::now());
     }
+}
+
+fn next_turn() -> u32 {
+    TURN.fetch_add(1, Ordering::SeqCst) + 1
 }
 
 /// All'annuncio di una nuova videocamera i browser rileggono l'elenco con il processo che
@@ -87,6 +111,7 @@ fn empty_list() {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    *LAST_READING.lock().unwrap() = Some(Instant::now());
     if !names.is_empty() {
         log!("videocamera tolta a {names:?}");
     }
