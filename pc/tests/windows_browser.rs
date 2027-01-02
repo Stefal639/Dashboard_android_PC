@@ -9,25 +9,25 @@ use std::process::{Child, Command};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Come Meet: quando perde la videocamera prova subito a riaprirla, poi attende che
+/// l'elenco cambi. Non riprova di continuo.
 const PAGE: &str = r#"<meta charset=utf-8><title>attesa</title><video autoplay></video><script>
-const attempts = [];
-const start = (on, off) => navigator.mediaDevices.getUserMedia({ video: true }).then((stream) => {
+let live = false, times = 0;
+const notes = [];
+const start = (why) => navigator.mediaDevices.getUserMedia({ video: true }).then((stream) => {
+  if (live) return stream.getTracks()[0].stop();
+  live = true;
   const video = document.querySelector("video");
   video.srcObject = stream;
-  video.onplaying = () => (document.title = on + " " + attempts.join(","));
+  document.title = "VIDEO " + times++ + " ACCESO " + why + " " + notes.join(",");
   stream.getTracks()[0].onended = () => {
-    document.title = off;
-    setTimeout(() => start("VIDEO RIPRESO", "VIDEO FINITO"), 2000);
+    live = false;
+    document.title = "VIDEO " + times + " FINITO";
+    for (const delay of [0, 300, 1200, 2500]) setTimeout(() => live || start("da solo"), delay);
   };
-}, async (e) => {
-  const devices = await navigator.mediaDevices.enumerateDevices();
-  const cameras = devices.filter((d) => d.kind == "videoinput").length;
-  // Come chi preme di nuovo il pulsante della videocamera nella chiamata.
-  attempts.push(Math.round(performance.now() / 1000) + "s " + e.name + " " + cameras);
-  document.title = "ERRORE " + attempts.join(",");
-  setTimeout(() => start(on, off), 2000);
-});
-start("VIDEO ACCESO", "VIDEO FINITO");
+}, (e) => notes.push(e.name));
+navigator.mediaDevices.ondevicechange = () => live || start("elenco");
+start("inizio");
 </script>"#;
 
 #[test]
@@ -52,18 +52,25 @@ fn takes_the_camera_from_chrome_and_gives_it_back() {
             std::thread::sleep(Duration::from_millis(100));
         }
     };
-    let result = wait("VIDEO ACCESO").and_then(|()| {
-        // Più volte: Chrome perde l'elenco delle videocamere solo in alcuni casi.
-        for _ in 0..3 {
-            if browser::release_camera() != 1 {
-                return Err("nessun processo terminato".to_owned());
-            }
-            wait("VIDEO FINITO")?;
-            std::thread::sleep(Duration::from_secs(3));
+    let on = |times: usize| wait(&format!("VIDEO {times} ACCESO"));
+    let result = on(0).and_then(|()| {
+        for times in 1..=5 {
+            browser::hide_camera();
+            wait(&format!("VIDEO {times} FINITO"))?;
+            // Finché è bloccata la pagina non deve riuscire a riaprirla, nemmeno per un attimo.
+            std::thread::sleep(Duration::from_secs(4));
+            wait(&format!("VIDEO {times} FINITO"))?;
             browser::return_camera();
-            wait("VIDEO RIPRESO")?;
+            on(times)?;
         }
-        Ok(())
+        // Un blocco subito dopo lo sblocco ha l'ultima parola.
+        let returning = std::thread::spawn(browser::return_camera);
+        std::thread::sleep(Duration::from_millis(2000));
+        browser::hide_camera();
+        returning.join().unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        let titles: Vec<String> = desktop.snapshot().borrow().windows.iter().map(|w| w.title.clone()).collect();
+        if titles.iter().any(|t| t.contains("FINITO")) { Ok(()) } else { Err(format!("dopo il blocco: {titles:?}")) }
     });
     let classes: std::collections::BTreeSet<String> = browser::listeners().into_iter().map(|w| w.2).collect();
     println!("finestre che ricevono l'avviso: {classes:?}");

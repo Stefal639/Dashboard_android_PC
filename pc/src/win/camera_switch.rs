@@ -259,7 +259,7 @@ pub fn switch(off: bool) -> std::result::Result<(), String> {
     }
     let mut released = Instant::now();
     if off {
-        browser::release_camera();
+        browser::hide_camera();
     }
     run(if off { OFF } else { ON }).map_err(error)?;
     let start = Instant::now();
@@ -277,7 +277,7 @@ pub fn switch(off: bool) -> std::result::Result<(), String> {
         // Una pagina può riprenderla subito: finché Windows non l'ha spenta si insiste.
         if off && released.elapsed() > Duration::from_secs(1) {
             released = Instant::now();
-            browser::release_camera();
+            browser::hide_camera();
         }
         if start.elapsed() > SWITCH_LIMIT {
             log!("videocamera, rinuncia: {}", describe(&devices));

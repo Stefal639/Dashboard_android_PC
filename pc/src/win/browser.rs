@@ -4,8 +4,9 @@
 
 use super::identity::process_name;
 use crate::log;
-use std::collections::BTreeSet;
-use std::time::Duration;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, NTSTATUS, UNICODE_STRING, WPARAM};
 use windows::Win32::Media::KernelStreaming::{KSCATEGORY_VIDEO, KSCATEGORY_VIDEO_CAMERA};
 use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -20,45 +21,81 @@ use windows::core::{BOOL, Owned, Result};
 
 /// Solo per non restare in un ciclo se le finestre cambiano mentre le si elenca.
 const MAX_WINDOWS: usize = 20_000;
+/// Cresce a ogni blocco o sblocco: l'ultimo ha la precedenza.
+static TURN: AtomicU32 = AtomicU32::new(0);
+/// Quanto attendere che tutti i browser abbiano riletto l'elenco.
+const LIST_SETTLES: Duration = Duration::from_millis(900);
 const CAPTURE: &str = "--utility-sub-type=video_capture.mojom.VideoCaptureService";
 /// `ProcessCommandLineInformation`.
 const COMMAND_LINE: u32 = 60;
 
 windows_core::link!("ntdll.dll" "system" fn NtQueryInformationProcess(process: HANDLE, class: u32, data: *mut core::ffi::c_void, size: u32, needed: *mut u32) -> NTSTATUS);
 
-/// Termina i processi dei browser che gestiscono la videocamera; restituisce quanti erano.
-pub fn release_camera() -> usize {
-    let mut released = 0;
-    for pid in capture_processes() {
-        let name = process_name(pid).unwrap_or_default();
-        let result = unsafe {
-            OpenProcess(PROCESS_TERMINATE, false, pid).and_then(|process| {
-                let process = Owned::new(process);
-                TerminateProcess(*process, 1)
-            })
-        };
-        match result {
-            Ok(()) => {
-                log!("videocamera tolta a {name}");
-                released += 1;
-            }
-            Err(e) => log!("videocamera non tolta a {name}: {e}"),
-        }
-    }
-    released
+/// Toglie la videocamera ai browser e fa in modo che non la trovino più, finché non
+/// gliela si ridà: togliergliela e basta non impedisce a una pagina di riaprirla subito.
+pub fn hide_camera() {
+    TURN.fetch_add(1, Ordering::SeqCst);
+    empty_list();
 }
 
-/// I processi con cui i browser usano le videocamere, o ne leggono l'elenco.
-fn capture_processes() -> Vec<u32> {
-    processes().unwrap_or_default().into_iter().filter(|&pid| is_capture(pid)).collect()
-}
-
-/// Fa ritrovare la videocamera ai browser dopo che gliela si è tolta. L'avviso si ripete:
-/// Windows può impiegare un attimo a ridare il permesso.
+/// Ridà la videocamera ai browser. Una pagina riprova da sola solo se l'elenco cambia,
+/// quindi prima ci si assicura che la credano scollegata. L'avviso si ripete: Windows
+/// può impiegare un attimo a ridare il permesso. Smette se nel frattempo la si blocca.
 pub fn return_camera() {
-    for delay in [300, 2500] {
+    let turn = TURN.fetch_add(1, Ordering::SeqCst) + 1;
+    empty_list();
+    for delay in [200, 2500] {
         std::thread::sleep(Duration::from_millis(delay));
-        log!("videocamera: avvisati {} browser", announce_camera());
+        if TURN.load(Ordering::SeqCst) != turn {
+            return;
+        }
+        log!("videocamera: avvisati {} programmi", announce_camera());
+    }
+}
+
+/// All'annuncio di una nuova videocamera i browser rileggono l'elenco con il processo che
+/// le usa: terminandolo ogni volta che riparte la lettura fallisce, e l'elenco resta vuoto.
+fn empty_list() {
+    let mut known = BTreeSet::new();
+    let mut names: BTreeMap<String, usize> = BTreeMap::new();
+    let mut stop = |known: &mut BTreeSet<u32>| {
+        for pid in processes().unwrap_or_default() {
+            // Leggere la riga di comando è lento: si guardano solo i processi nuovi.
+            if known.contains(&pid) {
+                continue;
+            }
+            // Un processo appena nato può non averla ancora: lo si riguarda al prossimo giro.
+            let Some(line) = command_line(pid) else { continue };
+            known.insert(pid);
+            if !is_capture(&line) {
+                continue;
+            }
+            let name = process_name(pid).unwrap_or_default();
+            match terminate(pid) {
+                Ok(()) => *names.entry(name).or_default() += 1,
+                Err(e) => log!("videocamera non tolta a {name}: {e}"),
+            }
+        }
+    };
+    stop(&mut known);
+    let announcement = std::thread::spawn(announce_camera);
+    let mut until = Instant::now() + LIST_SETTLES;
+    while Instant::now() < until {
+        stop(&mut known);
+        if !announcement.is_finished() {
+            until = Instant::now() + LIST_SETTLES;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if !names.is_empty() {
+        log!("videocamera tolta a {names:?}");
+    }
+}
+
+fn terminate(pid: u32) -> Result<()> {
+    unsafe {
+        let process = Owned::new(OpenProcess(PROCESS_TERMINATE, false, pid)?);
+        TerminateProcess(*process, 1)
     }
 }
 
@@ -124,8 +161,8 @@ pub fn listeners() -> Vec<(HWND, u32, String)> {
         .collect()
 }
 
-fn is_capture(pid: u32) -> bool {
-    command_line(pid).is_some_and(|line| line.split_whitespace().any(|argument| argument == CAPTURE))
+fn is_capture(line: &str) -> bool {
+    line.split_whitespace().any(|argument| argument == CAPTURE)
 }
 
 fn processes() -> Result<Vec<u32>> {

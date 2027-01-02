@@ -92,7 +92,7 @@ impl Blocker {
         let blocked = self.camera_blocked() || self.held_off();
         if blocked && self.released.elapsed() > RELEASE_EVERY && self.cameras.iter().any(|c| !c.users().is_empty()) {
             self.released = Instant::now();
-            browser::release_camera();
+            browser::hide_camera();
         }
         // Dopo averla riaccesa il pulsante resta per un po', anche se l'app non l'ha ancora ripresa.
         let restored = self.restored.is_some_and(|t| t.elapsed() < STAYS_AFTER_RESTORE);
@@ -262,9 +262,9 @@ impl Blocker {
 
     /// La toglie ai browser e attende che nessuno la usi più.
     fn camera_stops(&mut self) -> bool {
-        let start = Instant::now();
         let mut free_since = None;
-        browser::release_camera();
+        browser::hide_camera();
+        let start = Instant::now();
         self.released = start;
         while start.elapsed() < CAMERA_STOPS_WITHIN {
             if self.camera_users().is_empty() {
@@ -275,7 +275,7 @@ impl Blocker {
                 free_since = None;
                 if self.released.elapsed() > RELEASE_EVERY {
                     self.released = Instant::now();
-                    browser::release_camera();
+                    browser::hide_camera();
                 }
             }
             std::thread::sleep(Duration::from_millis(100));
