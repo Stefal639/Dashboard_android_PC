@@ -4,13 +4,19 @@
 
 use super::identity::process_name;
 use crate::log;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, NTSTATUS, UNICODE_STRING};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, NTSTATUS, UNICODE_STRING, WPARAM};
+use windows::Win32::Media::KernelStreaming::KSCATEGORY_VIDEO;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess};
-use windows::core::{Owned, Result};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DBT_DEVICEARRIVAL, DBT_DEVTYP_DEVICEINTERFACE, DEV_BROADCAST_DEVICEINTERFACE_W, EnumWindows, GetClassNameW, SMTO_ABORTIFHUNG,
+    SendMessageTimeoutW, WM_DEVICECHANGE,
+};
+use windows::core::{BOOL, Owned, Result};
 
+const LISTENER: &str = "SystemMessageWindowClass";
 const CAPTURE: &str = "--utility-sub-type=video_capture.mojom.VideoCaptureService";
 /// `ProcessCommandLineInformation`.
 const COMMAND_LINE: u32 = 60;
@@ -19,9 +25,8 @@ windows_core::link!("ntdll.dll" "system" fn NtQueryInformationProcess(process: H
 
 /// Termina i processi dei browser che gestiscono la videocamera; restituisce quanti erano.
 pub fn release_camera() -> usize {
-    let found: Vec<u32> = processes().unwrap_or_default().into_iter().filter(|&pid| is_capture(pid)).collect();
     let mut released = 0;
-    for pid in found {
+    for pid in capture_processes() {
         let name = process_name(pid).unwrap_or_default();
         let result = unsafe {
             OpenProcess(PROCESS_TERMINATE, false, pid).and_then(|process| {
@@ -38,6 +43,43 @@ pub fn release_camera() -> usize {
         }
     }
     released
+}
+
+/// I processi con cui i browser usano le videocamere, o ne leggono l'elenco.
+pub fn capture_processes() -> Vec<u32> {
+    processes().unwrap_or_default().into_iter().filter(|&pid| is_capture(pid)).collect()
+}
+
+/// Avvisa i browser che una videocamera è stata collegata, come farebbe Windows. Conservano
+/// l'elenco delle videocamere e, se l'hanno letto durante il blocco, è rimasto vuoto.
+/// Restituisce quanti hanno ricevuto l'avviso.
+pub fn announce_camera() -> usize {
+    let event = DEV_BROADCAST_DEVICEINTERFACE_W {
+        dbcc_size: size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32,
+        dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE.0,
+        dbcc_classguid: KSCATEGORY_VIDEO,
+        ..Default::default()
+    };
+    let (kind, data) = (WPARAM(DBT_DEVICEARRIVAL as usize), LPARAM(&raw const event as isize));
+    listeners()
+        .into_iter()
+        .filter(|&window| unsafe { SendMessageTimeoutW(window, WM_DEVICECHANGE, kind, data, SMTO_ABORTIFHUNG, 1000, None) }.0 != 0)
+        .count()
+}
+
+/// Le finestre nascoste con cui i browser ascoltano i dispositivi.
+fn listeners() -> Vec<HWND> {
+    unsafe extern "system" fn add(window: HWND, list: LPARAM) -> BOOL {
+        let mut class = [0u16; 64];
+        let length = unsafe { GetClassNameW(window, &mut class) } as usize;
+        if String::from_utf16_lossy(&class[..length]) == LISTENER {
+            unsafe { &mut *(list.0 as *mut Vec<HWND>) }.push(window);
+        }
+        true.into()
+    }
+    let mut list: Vec<HWND> = Vec::new();
+    let _ = unsafe { EnumWindows(Some(add), LPARAM(&raw mut list as isize)) };
+    list
 }
 
 fn is_capture(pid: u32) -> bool {

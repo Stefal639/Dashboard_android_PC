@@ -35,6 +35,7 @@ const SWITCHABLE_CHECK: Duration = Duration::from_secs(5);
 const CAMERA_STOPS_WITHIN: Duration = Duration::from_millis(2500);
 /// Un browser potrebbe riprenderla subito: conta solo se resta libera per un po'.
 const CAMERA_STAYS_FREE: Duration = Duration::from_millis(600);
+const STAYS_AFTER_RESTORE: Duration = Duration::from_secs(120);
 const RELEASE_EVERY: Duration = Duration::from_secs(1);
 
 pub struct Blocker {
@@ -48,6 +49,8 @@ pub struct Blocker {
     uncertain: bool,
     /// Ultima volta che la si è tolta a un browser.
     released: Instant,
+    /// Quando è stata riaccesa dal telefono.
+    restored: Option<Instant>,
     /// Videocamere che si possono spegnere, e quando lo si è controllato.
     switchable: (Vec<String>, Instant),
     /// Se l'autorizzazione a spegnerle è già stata chiesta da quando il programma è aperto.
@@ -61,7 +64,7 @@ impl Blocker {
         let cameras = CameraMonitor::start()
             .inspect_err(|e| log!("controllo della videocamera non disponibile: {e}"))
             .ok();
-        Self { settings, blocked_microphones: BTreeMap::new(), cameras, started: Instant::now(), uncertain: false, released: Instant::now(), switchable: (camera_switch::covered(), Instant::now()), asked: false, reported: Default::default() }
+        Self { settings, blocked_microphones: BTreeMap::new(), cameras, started: Instant::now(), uncertain: false, released: Instant::now(), restored: None, switchable: (camera_switch::covered(), Instant::now()), asked: false, reported: Default::default() }
     }
 
     /// Un dispositivo compare se un'app lo usa. Resta finché è bloccato: molte
@@ -91,7 +94,9 @@ impl Blocker {
             self.released = Instant::now();
             browser::release_camera();
         }
-        let camera = (in_use || blocked).then_some(CaptureState { in_use, blocked });
+        // Dopo averla riaccesa il pulsante resta per un po', anche se l'app non l'ha ancora ripresa.
+        let restored = self.restored.is_some_and(|t| t.elapsed() < STAYS_AFTER_RESTORE);
+        let camera = (in_use || blocked || restored).then_some(CaptureState { in_use, blocked });
         Capture { microphone, camera }
     }
 
@@ -194,6 +199,15 @@ impl Blocker {
                 self.cameras = None; // Il servizio a cui era collegato non c'è più.
                 camera_switch::switch(false)?;
             }
+            self.restored = Some(Instant::now());
+            // Chi ne ha letto l'elenco durante il blocco la crede scollegata.
+            browser::release_camera();
+            std::thread::spawn(|| {
+                for delay in [700, 2500] {
+                    std::thread::sleep(Duration::from_millis(delay));
+                    log!("videocamera: avvisati {} browser", browser::announce_camera());
+                }
+            });
             log!("videocamera riaccesa: {}", camera_switch::describe(&self.switchable.0));
             return Ok(());
         }

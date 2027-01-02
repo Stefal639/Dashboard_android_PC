@@ -12,6 +12,7 @@ pub mod panel;
 pub mod protocol;
 pub mod server;
 pub mod settings;
+pub mod tabs;
 pub mod wifi;
 #[cfg(windows)]
 pub mod win;

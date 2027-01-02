@@ -68,7 +68,8 @@ fn detects_and_blocks_the_camera() {
     wait(&desktop, "spenta", camera(false, true));
     desktop.media(MediaCommand::BlockCamera(false)).unwrap();
     assert!(!denied());
-    wait(&desktop, "fine", |s| s.capture.camera.is_none());
+    // Il pulsante resta per un po', finché l'app non la riprende.
+    wait(&desktop, "fine", camera(false, false));
 
     // Bloccata due volte di fila: un solo sblocco deve ridare il permesso.
     let _ = desktop.media(MediaCommand::BlockCamera(true));

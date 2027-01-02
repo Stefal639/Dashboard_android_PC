@@ -52,6 +52,10 @@ li mostra al centro. Si personalizzano nella scheda *Funzioni*: nome, icona, ord
   I comandi che la tua versione di Inventor non ha restano nascosti sul telefono.
 - **Altri programmi**: aprili, scegli *Aggiungi programma…* e associa a ogni pulsante una scorciatoia.
 
+**Schede del browser:** tocca Chrome, Edge o un altro browser simile già aperto, tra le preferite o tra le finestre: passa in
+primo piano e il telefono ne elenca le schede. Un tocco passa alla scheda; *Indietro* torna alle app. La pagina si chiude
+da sola se sul PC passi a un altro programma. Il telefono riceve solo i titoli.
+
 **Wi-Fi:** attivalo nella scheda *Opzioni*, poi collega una volta il telefono con il cavo. Da quel
 momento, senza cavo, il telefono raggiunge il PC sulla stessa rete. Se ci sono entrambi si collega con il cavo.
 

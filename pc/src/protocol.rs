@@ -55,6 +55,14 @@ pub enum ClientMessage {
     },
     /// Riduce a icona tutte le finestre, o le riporta, come Win+D.
     ShowDesktop,
+    /// Chiede le schede aperte in un browser ([`WindowInfo::browser`]).
+    Tabs {
+        browser: String,
+    },
+    /// Passa a una scheda e alla sua finestra.
+    SelectTab {
+        id: String,
+    },
     /// Blocca il PC, come Win+L.
     Lock,
     /// Chiede la sfida per sbloccare il PC.
@@ -80,6 +88,8 @@ pub enum ServerMessage {
     Favorites { items: Vec<FavoriteInfo> },
     Windows { items: Vec<WindowInfo> },
     Panel { panel: Option<PanelInfo> },
+    /// Risposta a [`ClientMessage::Tabs`].
+    Tabs { browser: String, windows: Vec<BrowserWindow>, problem: Option<String> },
     /// Come collegarsi senza cavo; `None` se il Wi-Fi è disattivato.
     Wifi { info: Option<WifiInfo> },
     /// Brano in riproduzione, se c'è un lettore aperto.
@@ -115,6 +125,23 @@ pub struct WindowInfo {
     pub icon: Option<String>,
     pub active: bool,
     pub minimized: bool,
+    /// Il browser di cui si possono elencare le schede.
+    #[serde(default)]
+    pub browser: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct BrowserWindow {
+    pub id: i64,
+    pub tabs: Vec<BrowserTab>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct BrowserTab {
+    pub id: String,
+    pub title: String,
+    /// Quella visibile nella sua finestra.
+    pub active: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -125,6 +152,9 @@ pub struct FavoriteInfo {
     /// Ha almeno una finestra aperta.
     pub open: bool,
     pub active: bool,
+    /// Come [`WindowInfo::browser`], se è aperto.
+    #[serde(default)]
+    pub browser: Option<String>,
 }
 
 /// Pulsanti per il programma in primo piano.

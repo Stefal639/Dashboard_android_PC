@@ -1,7 +1,7 @@
 use dashboard_pc::desktop::{Action, Desktop, IconStore, MediaCommand, Snapshot, UnlockError};
 use dashboard_pc::calendar::{Calendars, FetchError};
 use dashboard_pc::pairing::Pairing;
-use dashboard_pc::protocol::{Capture, CaptureState, ClientMessage, FavoriteInfo, MediaAction, MediaInfo, PanelButton, PanelInfo, ServerMessage, WindowInfo, VERSION};
+use dashboard_pc::protocol::{BrowserTab, BrowserWindow, Capture, CaptureState, ClientMessage, FavoriteInfo, MediaAction, MediaInfo, PanelButton, PanelInfo, ServerMessage, WindowInfo, VERSION};
 use dashboard_pc::server::Server;
 use dashboard_pc::settings::{Favorite, Settings};
 use futures_util::{SinkExt, StreamExt};
@@ -39,6 +39,16 @@ impl Desktop for FakeDesktop {
     }
     fn press(&self, button: &str) -> Result<(), String> {
         self.opened.lock().unwrap().push((button.into(), false));
+        Ok(())
+    }
+    fn tabs(&self, window: i64) -> Result<Vec<BrowserTab>, String> {
+        Ok(vec![BrowserTab { id: format!("{window}/7"), title: "Posta".into(), active: true }])
+    }
+    fn tab_window(&self, tab: &str) -> Option<i64> {
+        tab.split_once('/')?.0.parse().ok()
+    }
+    fn select_tab(&self, tab: &str) -> Result<(), String> {
+        self.opened.lock().unwrap().push((tab.into(), false));
         Ok(())
     }
     fn media(&self, command: MediaCommand) -> Result<(), String> {
@@ -91,6 +101,7 @@ fn window(id: i64, icon: &str) -> WindowInfo {
         icon: Some(icon.into()),
         active: false,
         minimized: false,
+        browser: (id == 2).then(|| "chrome.exe".into()),
     }
 }
 
@@ -110,7 +121,7 @@ async fn start(name: &str) -> Fixture {
     let icons = IconStore::default();
     let icon = icons.insert(b"png");
     let favorite =
-        FavoriteInfo { id: "Excel".into(), name: "Excel".into(), icon: Some(icon.clone()), open: false, active: false };
+        FavoriteInfo { id: "Excel".into(), name: "Excel".into(), icon: Some(icon.clone()), open: false, active: false, browser: None };
     let button = PanelButton { id: "a/b/0".into(), label: "Linea".into(), icon: "M0 0".into() };
     let panel = PanelInfo { title: "Inventor".into(), hint: None, buttons: vec![button], views: vec![] };
     let snapshot = Snapshot { panel: Some(panel), favorites: vec![favorite], windows: vec![window(1, &icon), window(2, &icon)], ..Default::default() };
@@ -417,6 +428,30 @@ async fn camera_can_be_blocked_only_while_offered() {
     }
     assert_eq!(*f.server.desktop.media.lock().unwrap(), taps.map(MediaCommand::BlockCamera));
     assert_eq!(*f.server.desktop.opened.lock().unwrap(), [("desktop".to_owned(), false), ("lock".to_owned(), false)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lists_tabs_only_of_browsers() {
+    let f = start("tabs").await;
+    let token = f.server.settings.add_device("Tel").unwrap();
+    let mut phone = Phone::connect(&f, Some(token)).await;
+    phone.skip_initial_state().await;
+    phone.send(ClientMessage::Tabs { browser: "chrome.exe".into() }).await;
+    let tab = BrowserTab { id: "2/7".into(), title: "Posta".into(), active: true };
+    let windows = vec![BrowserWindow { id: 2, tabs: vec![tab] }];
+    assert_eq!(phone.recv().await, Some(ServerMessage::Tabs { browser: "chrome.exe".into(), windows, problem: None }));
+    phone.send(ClientMessage::SelectTab { id: "2/7".into() }).await;
+    for id in ["1/7", "9/7", "boh"] {
+        phone.send(ClientMessage::SelectTab { id: id.into() }).await;
+        assert!(matches!(phone.recv().await, Some(ServerMessage::Error { .. })));
+    }
+    assert_eq!(*f.server.desktop.opened.lock().unwrap(), [("2/7".to_owned(), false)]);
+
+    f.server.desktop.state.send_modify(|s| *s = Arc::new(Snapshot { locked: true, ..(**s).clone() }));
+    assert!(matches!(phone.recv().await, Some(ServerMessage::Status { locked: true, .. })));
+    phone.send(ClientMessage::Tabs { browser: "chrome.exe".into() }).await;
+    phone.send(ClientMessage::SelectTab { id: "2/7".into() }).await;
+    assert!(matches!(phone.recv().await, Some(ServerMessage::Error { .. })));
 }
 
 #[tokio::test(flavor = "multi_thread")]

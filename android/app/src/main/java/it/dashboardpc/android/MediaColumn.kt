@@ -150,7 +150,7 @@ private fun CaptureButtons(
             if (it.blocked) CAMERA_OFF else CAMERA,
             if (it.blocked) "Sblocca videocamera" else "Blocca videocamera",
             // Bloccata ma ancora accesa: non deve sembrare al sicuro.
-            if (it.blocked && it.inUse) Warning else if (it.blocked) Danger else Live,
+            if (it.blocked && it.inUse) Warning else if (it.blocked) Danger else if (it.inUse) Live else Tile,
             modifier,
         ) { send(ClientMessage.BlockCamera(!it.blocked)) }
     }

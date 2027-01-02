@@ -14,6 +14,7 @@ mod keyboard;
 mod media;
 mod registry;
 pub mod start_menu;
+mod tabs;
 mod theme;
 pub mod unlock;
 mod watcher;
@@ -21,6 +22,7 @@ mod watcher;
 use crate::desktop::{Action, Desktop, IconStore, MediaCommand, Snapshot, UnlockError};
 use crate::panel::{self, ButtonAction, Command, Task};
 use crate::log;
+use crate::protocol::BrowserTab;
 use crate::settings::Settings;
 use serde::Serialize;
 use inventor::Inventor;
@@ -194,6 +196,21 @@ impl Desktop for WindowsDesktop {
             ButtonAction::Keys { keys } => keyboard::send(&crate::keys::parse(keys)?),
             ButtonAction::Inventor(command) => self.inventor.execute(Task::Command(command.clone())),
         }
+    }
+
+    fn tabs(&self, window: i64) -> Result<Vec<BrowserTab>, String> {
+        tabs::list(window)
+    }
+
+    fn tab_window(&self, tab: &str) -> Option<i64> {
+        tabs::window_of(tab)
+    }
+
+    fn select_tab(&self, tab: &str) -> Result<(), String> {
+        if !tabs::select(tab)? {
+            return Err("La scheda è stata chiusa".into());
+        }
+        self.perform(Action::Activate, tabs::window_of(tab).unwrap_or_default())
     }
 
     fn media(&self, command: MediaCommand) -> Result<(), String> {

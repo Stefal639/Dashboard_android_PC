@@ -185,6 +185,7 @@ impl Watcher {
                     icon: app.icon.clone(),
                     active: hwnd(h) == active,
                     minimized: unsafe { IsIconic(hwnd(h)) }.as_bool(),
+                    browser: browser(&identities[&h]),
                 }
             })
             .collect();
@@ -216,6 +217,7 @@ impl Watcher {
                     icon: shortcut.icon.clone(),
                     open: !windows.is_empty(),
                     active: windows.contains(&(active.0 as isize)),
+                    browser: windows.first().and_then(|w| browser(&identities[w])),
                     id: favorite.id.clone(),
                     name: favorite.name,
                 };
@@ -308,6 +310,10 @@ impl Watcher {
         };
         self.apps.insert(identity.clone(), app);
     }
+}
+
+fn browser(identity: &Identity) -> Option<String> {
+    crate::tabs::browser_of(&exe_name(identity)?, identity.aumid.as_deref()).map(str::to_owned)
 }
 
 fn exe_name(identity: &Identity) -> Option<String> {

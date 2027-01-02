@@ -227,6 +227,17 @@ private fun ReadyScreen(
         UnlockSetupScreen(unlock)
         return
     }
+    // Toccando un browser lo si porta in primo piano e se ne vedono le schede.
+    var browser by remember { mutableStateOf<String?>(null) }
+    val openOrList = { favorite: FavoriteInfo, newWindow: Boolean ->
+        open(favorite, newWindow)
+        if (!newWindow && favorite.open) browser = favorite.browser
+    }
+    val switch = { message: ClientMessage ->
+        send(message)
+        if (message is ClientMessage.Activate) browser = state.windows.find { it.id == message.id }?.browser
+    }
+    ClosesWithBrowser(browser, state.windows) { browser = null }
     // Con le funzioni di un programma lo spazio serve a loro: la barra si richiama.
     val collapsible = state.panel != null
     var mediaOpen by remember(collapsible) { mutableStateOf(false) }
@@ -246,10 +257,33 @@ private fun ReadyScreen(
             }
             Box(Modifier.weight(1f)) {
                 val panel = state.panel
-                if (panel != null) PanelScreen(state, panel, send, open) else AppsScreen(state, send, open)
+                val shown = browser
+                if (shown != null) {
+                    TabsScreen(shown, state, send) { browser = null }
+                } else if (panel != null) {
+                    PanelScreen(state, panel, switch, openOrList)
+                } else {
+                    AppsScreen(state, switch, openOrList)
+                }
             }
             val views = state.panel?.views.orEmpty()
-            if (views.isNotEmpty()) ViewColumn(views, send)
+            if (views.isNotEmpty() && browser == null) ViewColumn(views, send)
+        }
+    }
+}
+
+/** Chiude la pagina delle schede se il browser si chiude, o se sul PC si passa a un altro programma. */
+@Composable
+private fun ClosesWithBrowser(browser: String?, windows: List<WindowInfo>, close: () -> Unit) {
+    val active = windows.find { it.active }
+    val closed = windows.none { it.browser == browser }
+    var reached by remember(browser) { mutableStateOf(false) }
+    LaunchedEffect(browser, active, closed) {
+        when {
+            browser == null -> {}
+            closed -> close()
+            active?.browser == browser -> reached = true
+            active != null && reached -> close()
         }
     }
 }
@@ -478,7 +512,7 @@ private fun WindowActions(
 }
 
 @Composable
-private fun SectionTitle(text: String) = Text(
+internal fun SectionTitle(text: String) = Text(
     text,
     Modifier.padding(bottom = 6.dp).plate(PillShape).padding(horizontal = 12.dp, vertical = 3.dp),
     color = TextPrimary,

@@ -101,6 +101,36 @@ class DashboardScreenTest {
     }
 
     @Test
+    fun tappingABrowserShowsItsTabs() {
+        fun tab(id: Int, title: String, active: Boolean = false) = BrowserTab("4/$id", title, active)
+        val titles = listOf("Posta in arrivo (3) - Gmail", "Google Calendar - Settimana", "Ordine 2214 | Portale fornitori di viteria e minuteria", "YouTube", "Listino acciai 2027")
+        val first = BrowserWindow(4, listOf(tab(0, "Meet - Riunione commessa", active = true)) + titles.mapIndexed { i, t -> tab(i + 1, t) })
+        val second = BrowserWindow(7, listOf(BrowserTab("7/1", "Meteo", true)))
+        val windows = ready.windows.map { if (it.id == 4L) it.copy(browser = "chrome.exe") else it }
+        var state by mutableStateOf(ready.copy(windows = windows))
+        compose.setContent { DashboardApp(state, sent::add, { f, new -> opened += f.id to new }, {}, {}) }
+        compose.onNodeWithText("Nuova scheda").performClick()
+        compose.onNodeWithText("Leggo le schede…").assertExists()
+        assertEquals(listOf(ClientMessage.Activate(4), ClientMessage.Tabs("chrome.exe")), sent)
+        state = state.copy(
+            tabs = ServerMessage.Tabs("chrome.exe", listOf(first, second)),
+            windows = windows.map { it.copy(active = it.id == 4L) },
+        )
+        compose.onNodeWithText("YouTube").performClick()
+        compose.waitForIdle()
+        screenshot("schede")
+        assertTrue(ClientMessage.SelectTab("4/4") in sent)
+        compose.onNodeWithText("‹  Indietro").performClick()
+        compose.onNodeWithText("Posta in arrivo").assertExists()
+
+        // Passando a un altro programma sul PC la pagina si chiude da sola.
+        compose.onNodeWithText("Nuova scheda").performClick()
+        compose.onNodeWithText("YouTube").assertExists()
+        state = state.copy(windows = windows)
+        compose.onNodeWithText("YouTube").assertDoesNotExist()
+    }
+
+    @Test
     fun panelTakesTheCenterAndKeepsSwitching() {
         // Le stesse icone usate dal PC.
         val icons = Json.parseToJsonElement(File("../../pc/ui/icons.json").readText()).jsonObject

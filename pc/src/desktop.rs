@@ -1,6 +1,6 @@
 //! Interfaccia tra il server e il sistema operativo.
 
-use crate::protocol::{Capture, FavoriteInfo, MediaInfo, PanelInfo, VolumeInfo, WindowInfo};
+use crate::protocol::{BrowserTab, Capture, FavoriteInfo, MediaInfo, PanelInfo, VolumeInfo, WindowInfo};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
@@ -83,6 +83,11 @@ pub trait Desktop: Send + Sync + 'static {
     fn open(&self, favorite: &str, new_window: bool) -> Result<(), String>;
     /// Preme un pulsante del pannello.
     fn press(&self, button: &str) -> Result<(), String>;
+    /// Le schede di una finestra di un browser.
+    fn tabs(&self, window: i64) -> Result<Vec<BrowserTab>, String>;
+    /// La finestra a cui appartiene una scheda.
+    fn tab_window(&self, tab: &str) -> Option<i64>;
+    fn select_tab(&self, tab: &str) -> Result<(), String>;
     fn media(&self, command: MediaCommand) -> Result<(), String>;
     /// Riduce a icona tutte le finestre, o le riporta.
     fn show_desktop(&self) -> Result<(), String>;

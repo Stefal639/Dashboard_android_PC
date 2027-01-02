@@ -4,7 +4,7 @@ use crate::desktop::{Action, Desktop, MediaCommand, Snapshot, UnlockError};
 use crate::calendar::{self, Calendars};
 use crate::log;
 use crate::pairing::{Outcome, Pairing};
-use crate::protocol::{ClientMessage, MediaAction, ServerMessage, VERSION};
+use crate::protocol::{BrowserWindow, ClientMessage, MediaAction, ServerMessage, VERSION};
 use crate::settings::Settings;
 use crate::wifi::WifiInfo;
 use anyhow::{bail, Result};
@@ -214,12 +214,12 @@ impl<D: Desktop> Server<D> {
         }
     }
 
-    /// Dove inviare i comandi e da dove arrivano le risposte. Videocamera e sblocco possono
+    /// Dove inviare i comandi e da dove arrivano le risposte. Videocamera, sblocco e schede possono
     /// durare secondi: hanno code proprie, così non fanno aspettare gli altri ma due tocchi
     /// di seguito, come spegni e riaccendi, restano sempre in ordine.
     fn start_commands(self: &Arc<Self>) -> (impl Fn(ClientMessage) + use<D>, UnboundedReceiver<ServerMessage>) {
         let (answers, results) = unbounded_channel();
-        let [camera, unlock, others] = std::array::from_fn(|_| {
+        let [camera, unlock, tabs, others] = std::array::from_fn(|_| {
             let (queue, queued) = std::sync::mpsc::channel::<ClientMessage>();
             let (server, answers) = (self.clone(), answers.clone());
             spawn_blocking(move || {
@@ -236,6 +236,7 @@ impl<D: Desktop> Server<D> {
             let queue = match message {
                 ClientMessage::BlockCamera { .. } => &camera,
                 ClientMessage::UnlockRequest | ClientMessage::Unlock { .. } => &unlock,
+                ClientMessage::Tabs { .. } | ClientMessage::SelectTab { .. } => &tabs,
                 _ => &others,
             };
             let _ = queue.send(message);
@@ -317,6 +318,18 @@ impl<D: Desktop> Server<D> {
                 };
                 return Some(ServerMessage::UnlockFailed { wrong_password, message });
             }
+            // Il telefono lo chiede di continuo: a PC bloccato non è un errore da mostrare.
+            ClientMessage::Tabs { .. } if snapshot.locked => return None,
+            ClientMessage::Tabs { browser } => {
+                let (mut windows, mut problem) = (Vec::new(), None);
+                for window in snapshot.windows.iter().filter(|w| w.browser.as_ref() == Some(browser)) {
+                    match self.desktop.tabs(window.id) {
+                        Ok(tabs) => windows.push(BrowserWindow { id: window.id, tabs }),
+                        Err(e) => problem = Some(e),
+                    }
+                }
+                return Some(ServerMessage::Tabs { browser: browser.clone(), windows, problem });
+            }
             _ => {}
         }
         let result = if snapshot.locked {
@@ -358,11 +371,20 @@ impl<D: Desktop> Server<D> {
                 ClientMessage::BlockMicrophone { .. } | ClientMessage::BlockCamera { .. } => {
                     Err("La riunione è già terminata".into())
                 }
+                ClientMessage::SelectTab { id } => {
+                    let window = self.desktop.tab_window(id);
+                    if snapshot.windows.iter().any(|w| Some(w.id) == window && w.browser.is_some()) {
+                        self.desktop.select_tab(id)
+                    } else {
+                        Err("La finestra non esiste più".into())
+                    }
+                }
                 ClientMessage::ShowDesktop => self.desktop.show_desktop(),
                 ClientMessage::Lock => self.desktop.lock(),
                 ClientMessage::Hello { .. }
                 | ClientMessage::Pair { .. }
                 | ClientMessage::UnlockRequest
+                | ClientMessage::Tabs { .. }
                 | ClientMessage::Unlock { .. } => Ok(()),
             }
         };

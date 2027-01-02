@@ -71,6 +71,16 @@ sealed interface ClientMessage {
     @SerialName("show_desktop")
     data object ShowDesktop : ClientMessage
 
+    /** Chiede le schede aperte in un browser ([WindowInfo.browser]). */
+    @Serializable
+    @SerialName("tabs")
+    data class Tabs(val browser: String) : ClientMessage
+
+    /** Passa a una scheda e alla sua finestra. */
+    @Serializable
+    @SerialName("select_tab")
+    data class SelectTab(val id: String) : ClientMessage
+
     /** Blocca il PC, come Win+L. */
     @Serializable
     @SerialName("lock")
@@ -129,6 +139,15 @@ sealed interface ServerMessage {
     @Serializable
     @SerialName("panel")
     data class Panel(val panel: PanelInfo? = null) : ServerMessage
+
+    /** Risposta a [ClientMessage.Tabs]. */
+    @Serializable
+    @SerialName("tabs")
+    data class Tabs(
+        val browser: String,
+        val windows: List<BrowserWindow>,
+        val problem: String? = null,
+    ) : ServerMessage
 
     /** Il brano in riproduzione, se sul PC c'è un lettore aperto. */
     @Serializable
@@ -203,6 +222,19 @@ data class WindowInfo(
     val icon: String? = null,
     val active: Boolean,
     val minimized: Boolean,
+    /** Il browser di cui si possono elencare le schede. */
+    val browser: String? = null,
+)
+
+@Serializable
+data class BrowserWindow(val id: Long, val tabs: List<BrowserTab>)
+
+@Serializable
+data class BrowserTab(
+    val id: String,
+    val title: String,
+    /** Quella visibile nella sua finestra. */
+    val active: Boolean,
 )
 
 @Serializable
@@ -212,6 +244,8 @@ data class FavoriteInfo(
     val icon: String? = null,
     val open: Boolean,
     val active: Boolean,
+    /** Come [WindowInfo.browser], se è aperto. */
+    val browser: String? = null,
 )
 
 /** Pulsanti per il programma in primo piano sul PC. */
